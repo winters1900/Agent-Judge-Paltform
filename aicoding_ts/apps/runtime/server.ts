@@ -1,10 +1,10 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile, readdir } from 'node:fs/promises';
-import { dirname, extname, join } from 'node:path';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 import { createAgentCore } from '../../packages/agent-core/index.ts';
 import type { ExecutorHooks } from '../../packages/agent-core/executor.ts';
 import { createContextBuilder } from '../../packages/context-builder/index.ts';
-import { createLlmClient } from '../../packages/llm-client/index.ts';
+import { createLlmClient, resolveLlmConfig } from '../../packages/llm-client/index.ts';
 import { createToolGateway } from '../../packages/tool-gateway/index.ts';
 import { createWorkspaceManager } from '../../packages/workspace-manager/index.ts';
 import { createSessionStore } from '../../packages/session-store/index.ts';
@@ -14,6 +14,11 @@ import type { CommandConfirmHook } from '../../packages/tool-gateway/run-command
 import type { McpJsonRpcRequest } from '../../packages/mcp-server/index.ts';
 import { createExternalMcpRegistry, type ExternalMcpServerConfig } from '../../packages/mcp-client/index.ts';
 import { createSkillRegistry, importSkill, previewSkillImport, type SkillImportRequest } from '../../packages/skill-system/index.ts';
+import { createHarnessEventStore } from '../../packages/harness-core/event-store.ts';
+import { createHarnessRuntime } from '../../packages/harness-core/runtime.ts';
+import { createIsolatedWorkspaceCopy } from '../../packages/harness-core/workspace-isolation.ts';
+import type { HarnessInboxMessage, HarnessRunSpec } from '../../packages/harness-core/types.ts';
+import { buildClaudeInstructions, buildClaudePermissionLayers, createClaudeConfigLoader } from '../../packages/claude-compat/index.ts';
 
 type RequestContext = {
   path?: string;
@@ -54,7 +59,7 @@ type ChatPayload = {
   selectedFile?: string | null;
   sessionId?: string;
   // 非交互模式（如自动化评估）：不挂确认通道，避免 agent 阻塞等待人工确认。
-  // 此时 ask_user 自动按确认处理，白名单命令照常执行，非白名单命令自动拒绝。
+  // 此时 ask_user 与非白名单命令均 fail closed，不会伪造用户确认。
   nonInteractive?: boolean;
 };
 
@@ -81,6 +86,11 @@ type SessionStore = ReturnType<typeof createSessionStore>;
 type SkillRegistry = ReturnType<typeof createSkillRegistry>;
 
 const CONFIRM_TIMEOUT_MS = 5 * 60 * 1000;
+const apiAdminToken = process.env.HARNESS_API_TOKEN;
+const apiReadToken = process.env.HARNESS_READONLY_TOKEN;
+if (process.env.NODE_ENV === 'production' && !apiAdminToken) {
+  throw new Error('HARNESS_API_TOKEN is required in production');
+}
 
 const port = Number(process.env.PORT || 3000);
 const webRoot = join(process.cwd(), "apps", "web");
@@ -93,6 +103,9 @@ const mimeTypes: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
 };
 
 function sendJson(res: ServerResponse, statusCode: number, data: unknown) {
@@ -100,6 +113,14 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown) {
     "Content-Type": "application/json; charset=utf-8",
   });
   res.end(JSON.stringify(data, null, 2));
+}
+
+function authorizeApi(req: IncomingMessage) {
+  if (!apiAdminToken && !apiReadToken) return;
+  const authorization = req.headers.authorization ?? '';
+  const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+  if (!token || (token !== apiAdminToken && token !== apiReadToken)) throw new HttpError(401, 'Unauthorized');
+  if (token === apiReadToken && req.method !== 'GET') throw new HttpError(403, 'Read-only token cannot mutate resources');
 }
 
 class HttpError extends Error {
@@ -215,6 +236,7 @@ const workspaceManager: WorkspaceManager = createWorkspaceManager({
 });
 const toolGateway: ToolGateway = createToolGateway(workspaceManager);
 const contextBuilder = createContextBuilder(toolGateway);
+const llmConfiguration = resolveLlmConfig();
 const llmClient = createLlmClient();
 const sessionStore: SessionStore = createSessionStore();
 const externalMcpConfigs: ExternalMcpServerConfig[] = (() => {
@@ -230,19 +252,90 @@ const externalMcpConfigs: ExternalMcpServerConfig[] = (() => {
 const externalMcpRegistry = createExternalMcpRegistry(externalMcpConfigs);
 const skillRegistry: SkillRegistry = createSkillRegistry({
   workspaceRoot: workspaceManager.getRootDir(),
+  claudeProjectTrusted: false,
 });
 const agentCore: AgentCore = createAgentCore(contextBuilder, toolGateway, llmClient, sessionStore, externalMcpRegistry, skillRegistry);
 
 await workspaceManager.loadFromDisk();
 await sessionStore.getOrCreateCurrentSession();
-await skillRegistry.loadAll();
+const harnessEventStore = createHarnessEventStore(join(workspaceManager.projectDir, 'harness-v2.sqlite'));
+const recoveredHarnessRuns = harnessEventStore.recoverIncompleteRuns();
+if (recoveredHarnessRuns.length > 0) {
+  console.warn(`[harness-v2] recovered ${recoveredHarnessRuns.length} incomplete run(s) as failed`);
+}
+let claudeConfigLoader = createClaudeConfigLoader({
+  projectId: workspaceManager.projectId,
+  workspaceRoot: workspaceManager.getRootDir(),
+  trustStore: harnessEventStore,
+});
+await skillRegistry.setClaudeProjectTrusted((await claudeConfigLoader.load()).report.trusted);
+const harnessRuntime = createHarnessRuntime({
+  agentCore,
+  sessionStore,
+  eventStore: harnessEventStore,
+  modelName: llmClient.model,
+  providerName: llmConfiguration.provider,
+  projectId: workspaceManager.projectId,
+  checkpointProvider: workspaceManager,
+  createRunScope: async (run) => {
+    if (run.spec.workspace?.isolation !== 'copy') return {};
+    const sourceRoot = workspaceManager.getRootDir();
+    const attemptsRoot = join(dirname(sourceRoot), 'attempts');
+    const maxBytes = Number(process.env.HARNESS_MAX_WORKSPACE_COPY_BYTES || 256 * 1024 * 1024);
+    const isolated = await createIsolatedWorkspaceCopy({
+      sourceRoot,
+      attemptsRoot,
+      attemptId: run.attemptId,
+      maxBytes: Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : 256 * 1024 * 1024,
+    });
+    try {
+      const isolatedWorkspace = createWorkspaceManager({
+        projectId: workspaceManager.projectId,
+        rootDir: isolated.workspaceRoot,
+      });
+      await isolatedWorkspace.loadFromDisk();
+      const isolatedGateway = createToolGateway(isolatedWorkspace);
+      const isolatedSkills = createSkillRegistry({
+        workspaceRoot: isolated.workspaceRoot,
+        claudeProjectTrusted: false,
+      });
+      await isolatedSkills.setClaudeProjectTrusted(
+        run.spec.profile === 'claude-code' && run.spec.metadata?.claudeCompatible === true,
+      );
+      const isolatedAgentCore = createAgentCore(
+        createContextBuilder(isolatedGateway), isolatedGateway, llmClient, sessionStore, externalMcpRegistry, isolatedSkills,
+      );
+      const retain = run.spec.workspace?.retain !== false;
+      return {
+        agentCore: isolatedAgentCore,
+        checkpointProvider: isolatedWorkspace,
+        retained: retain,
+        eventPayload: {
+          isolation: 'copy',
+          artifactPath: isolated.artifactPath.replace(/\\/g, '/'),
+          sourceFiles: isolated.files,
+          sourceBytes: isolated.bytes,
+          retained: retain,
+        },
+        dispose: retain ? undefined : isolated.cleanup,
+      };
+    } catch (error) {
+      await isolated.cleanup().catch(() => undefined);
+      throw error;
+    }
+  },
+});
 
 // ── 静态文件 ──
 async function tryReadStaticFile(pathname: string) {
-  const candidates = [join(webDistRoot, pathname), join(webRoot, pathname)];
+  const relativePath = pathname.replace(/^[/\\]+/, '');
+  const candidates = [resolve(webDistRoot, relativePath), resolve(webRoot, relativePath)];
   for (const candidate of candidates) {
+    const root = candidate.startsWith(webDistRoot) ? webDistRoot : webRoot;
+    const candidateRelativePath = relative(root, candidate);
+    if (candidateRelativePath.startsWith('..') || candidateRelativePath.includes(':')) continue;
     try {
-      return await readFile(candidate, 'utf8');
+      return await readFile(candidate);
     } catch {
       continue;
     }
@@ -273,6 +366,157 @@ export function startRuntimeServer() {
     const url = new URL(req.url || '/', `http://${req.headers.host}`);
 
     try {
+    if (url.pathname.startsWith('/api/') || url.pathname === '/mcp') authorizeApi(req);
+    const compatMatch = /^\/api\/v2\/projects\/([^/]+)\/compat\/claude-code$/.exec(url.pathname);
+    if (compatMatch && req.method === 'GET') {
+      const projectId = decodeURIComponent(compatMatch[1]);
+      if (projectId !== workspaceManager.projectId) { sendJson(res, 404, { error: 'Project not found' }); return; }
+      const snapshot = await claudeConfigLoader.load();
+      await skillRegistry.setClaudeProjectTrusted(snapshot.report.trusted);
+      sendJson(res, 200, snapshot.report);
+      return;
+    }
+
+    const compatActionMatch = /^\/api\/v2\/projects\/([^/]+)\/compat\/claude-code\/(trust|revoke)$/.exec(url.pathname);
+    if (compatActionMatch && req.method === 'POST') {
+      const projectId = decodeURIComponent(compatActionMatch[1]);
+      if (projectId !== workspaceManager.projectId) { sendJson(res, 404, { error: 'Project not found' }); return; }
+      if (compatActionMatch[2] === 'revoke') {
+        const ok = claudeConfigLoader.revoke();
+        await skillRegistry.setClaudeProjectTrusted(false);
+        sendJson(res, 200, { ok });
+      } else {
+        const { configHash } = await parseBody<{ configHash?: string }>(req);
+        if (!configHash) { sendJson(res, 400, { error: 'configHash is required' }); return; }
+        const trust = await claudeConfigLoader.trust(configHash);
+        await skillRegistry.setClaudeProjectTrusted(true);
+        sendJson(res, 200, { ok: true, trust });
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v2/harness/runs' && req.method === 'GET') {
+      if (String(req.headers.accept ?? '').includes('text/html')) {
+        res.writeHead(303, { Location: '/' });
+        res.end();
+        return;
+      }
+      const requestedLimit = Number(url.searchParams.get('limit') ?? 100);
+      const limit = Number.isFinite(requestedLimit) ? requestedLimit : 100;
+      sendJson(res, 200, { runs: harnessRuntime.listRunProjections(limit) });
+      return;
+    }
+
+    if (url.pathname === '/api/v2/harness/runs' && req.method === 'POST') {
+      const rawSpec = await parseBody<HarnessRunSpec>(req);
+      let spec = rawSpec;
+      const currentClaudeSnapshot = await claudeConfigLoader.load();
+      await skillRegistry.setClaudeProjectTrusted(currentClaudeSnapshot.report.trusted);
+      if (rawSpec.profile === 'claude-code') {
+        const snapshot = currentClaudeSnapshot;
+        if (snapshot.report.trustRequired && !snapshot.report.trusted) {
+          sendJson(res, 409, { error: 'workspace_trust_required', compatibilityReport: snapshot.report });
+          return;
+        }
+        spec = {
+          ...rawSpec,
+          metadata: {
+            ...(rawSpec.metadata ?? {}),
+            claudeConfigHash: snapshot.report.configHash,
+            claudeCompatible: true,
+            claudeInstructions: buildClaudeInstructions(snapshot, rawSpec.input.selectedFile),
+            claudePermissionLayers: buildClaudePermissionLayers(snapshot),
+            permissionMode: ['default', 'acceptEdits', 'plan', 'dontAsk', 'auto', 'bypassPermissions'].includes(String(rawSpec.metadata?.permissionMode))
+              ? rawSpec.metadata?.permissionMode
+              : 'default',
+          },
+        };
+      }
+      try {
+        const run = await harnessRuntime.startRun(spec);
+        sendJson(res, 202, run);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const status = message.includes('No model provider is configured') ? 503
+          : message.includes('Claude Agent SDK provider is not installed') ? 501
+            : message.includes('does not match the active workspace') ? 409
+              : 400;
+        sendJson(res, status, { error: message });
+      }
+      return;
+    }
+
+    const runMatch = /^\/api\/v2\/harness\/runs\/([^/]+)$/.exec(url.pathname);
+    if (runMatch && req.method === 'GET') {
+      const run = harnessRuntime.getRunProjection(decodeURIComponent(runMatch[1]));
+      sendJson(res, run ? 200 : 404, run ?? { error: 'Run not found' });
+      return;
+    }
+
+    const eventsMatch = /^\/api\/v2\/harness\/runs\/([^/]+)\/events$/.exec(url.pathname);
+    if (eventsMatch && req.method === 'GET') {
+      const runId = decodeURIComponent(eventsMatch[1]);
+      const run = harnessRuntime.getRun(runId);
+      if (!run) { sendJson(res, 404, { error: 'Run not found' }); return; }
+      let lastSequence = Number(url.searchParams.get('after') ?? req.headers['last-event-id'] ?? 0) || 0;
+      res.writeHead(200, sseHeaders());
+      const terminal = new Set(['run.completed', 'run.failed', 'run.cancelled']);
+      let closed = false;
+      const writeHarnessEvent = (event: ReturnType<typeof harnessEventStore.listEvents>[number]) => {
+        if (closed || event.sequence <= lastSequence) return;
+        lastSequence = event.sequence;
+        res.write(`id: ${event.sequence}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        if (terminal.has(event.type)) {
+          closed = true;
+          unsubscribe();
+          res.write('data: [DONE]\n\n');
+          res.end();
+        }
+      };
+      const unsubscribe = harnessRuntime.subscribe(runId, writeHarnessEvent);
+      for (const event of harnessRuntime.listEvents(runId, lastSequence)) writeHarnessEvent(event);
+      if (!closed && ['completed', 'failed', 'cancelled'].includes(harnessRuntime.getRun(runId)?.status ?? '')) {
+        closed = true;
+        unsubscribe();
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
+      req.on('close', () => { closed = true; unsubscribe(); });
+      return;
+    }
+
+    const inboxMatch = /^\/api\/v2\/harness\/runs\/([^/]+)\/inbox$/.exec(url.pathname);
+    if (inboxMatch && req.method === 'POST') {
+      const message = await parseBody<HarnessInboxMessage>(req);
+      if (!['steer', 'followup', 'context', 'interrupt'].includes(message.kind) || typeof message.content !== 'string') {
+        sendJson(res, 400, { error: 'Valid inbox kind and content are required' }); return;
+      }
+      sendJson(res, 202, harnessRuntime.postInbox(decodeURIComponent(inboxMatch[1]), message));
+      return;
+    }
+
+    const approvalMatch = /^\/api\/v2\/harness\/runs\/([^/]+)\/approvals\/([^/]+)$/.exec(url.pathname);
+    if (approvalMatch && req.method === 'POST') {
+      const decision = await parseBody<Record<string, unknown>>(req);
+      sendJson(res, 200, harnessRuntime.resolveApproval(
+        decodeURIComponent(approvalMatch[1]), decodeURIComponent(approvalMatch[2]), decision,
+      ));
+      return;
+    }
+
+    const runActionMatch = /^\/api\/v2\/harness\/runs\/([^/]+)\/(cancel|resume|fork|rewind)$/.exec(url.pathname);
+    if (runActionMatch && req.method === 'POST') {
+      const runId = decodeURIComponent(runActionMatch[1]);
+      const action = runActionMatch[2];
+      if (action === 'cancel') sendJson(res, 202, harnessRuntime.cancel(runId));
+      else if (action === 'fork' || action === 'resume') sendJson(res, 202, await harnessRuntime.fork(runId));
+      else {
+        const { scope } = await parseBody<{ scope?: 'conversation' | 'code' | 'both' }>(req);
+        sendJson(res, 200, await harnessRuntime.rewind(runId, scope ?? 'both'));
+      }
+      return;
+    }
+
     if (url.pathname === '/api/external-mcp/tools' && req.method === 'GET') {
       try {
         sendJson(res, 200, { tools: await externalMcpRegistry.listTools() });
@@ -345,7 +589,9 @@ export function startRuntimeServer() {
       sendJson(res, 200, {
         appName: 'AI Coding Agent Web MVP',
         llmEnabled: llmClient.model !== 'mock',
-        provider: llmClient.model === 'mock' ? 'mock' : (process.env.LLM_PROVIDER || 'openai-compat'),
+        provider: llmClient.model === 'mock' ? 'mock' : llmConfiguration.provider,
+        model: llmClient.model,
+        baseUrl: llmClient.model === 'mock' ? null : llmClient.baseUrl,
         sessionId: session.sessionId,
       });
       return;
@@ -542,7 +788,13 @@ export function startRuntimeServer() {
       try {
         const tree = await workspaceManager.switchRoot(dirPath);
         skillRegistry.setWorkspaceRoot(workspaceManager.getRootDir());
-        await skillRegistry.reload();
+        claudeConfigLoader = createClaudeConfigLoader({
+          projectId: workspaceManager.projectId,
+          workspaceRoot: workspaceManager.getRootDir(),
+          trustStore: harnessEventStore,
+        });
+        const claudeSnapshot = await claudeConfigLoader.load();
+        await skillRegistry.setClaudeProjectTrusted(claudeSnapshot.report.trusted);
         const newSession = await sessionStore.createSession();
         sendJson(res, 200, {
           ok: true,
@@ -703,10 +955,10 @@ export function startRuntimeServer() {
     // ── GET /api/file/:path ──
     if (url.pathname.startsWith('/api/file/') && req.method === 'GET') {
       const filePath = decodeURIComponent(url.pathname.replace('/api/file/', ''));
-      const absPath = join(workspaceManager.getRootDir(), filePath);
       try {
-        const content = await readFile(absPath, 'utf8');
-        sendJson(res, 200, { path: filePath, content });
+        const result = await toolGateway.readFile(filePath);
+        if (!result) throw new Error('File not found');
+        sendJson(res, 200, result);
       } catch {
         sendJson(res, 404, { error: 'File not found' });
       }

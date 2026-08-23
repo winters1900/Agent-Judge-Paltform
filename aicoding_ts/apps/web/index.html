@@ -3,103 +3,126 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AI Coding Agent Web MVP</title>
+    <title>Harness Workbench</title>
+    <link rel="stylesheet" href="/vendor/phosphor/regular/style.css" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <div class="app-shell">
-      <header class="topbar">
-        <div>
-          <p class="eyebrow">Agent First Workspace</p>
-          <h1>AI Coding Agent Web MVP</h1>
-        </div>
-        <div id="workspaceBar" class="workspace-bar">
-          <span class="workspace-label">工作区</span>
-          <div class="workspace-input-wrap">
-            <input id="workspacePathInput" type="text" placeholder="/path/to/your/project" autocomplete="off" spellcheck="false" />
-            <ul id="workspaceSuggestList" class="suggest-list"></ul>
-          </div>
-          <button type="button" id="loadWorkspaceBtn">加载</button>
+    <div class="app-shell workbench-shell">
+      <header class="topbar workbench-topbar">
+        <a class="brand-lockup" href="/" aria-label="Harness Workbench 首页">
+          <span class="brand-mark"><i class="ph ph-cpu" aria-hidden="true"></i></span>
+          <span class="brand-copy"><strong>Harness Workbench</strong><small>V2 · Agent Runtime</small></span>
+        </a>
+        <div class="project-context" aria-label="当前项目">
+          <span class="project-name">Agent-Judge-Platform</span>
+          <span class="branch-chip"><i class="ph ph-git-branch" aria-hidden="true"></i> local workspace</span>
         </div>
         <div class="topbar-right">
-          <div class="session-switcher-wrap">
-            <button id="sessionBadge" class="session-badge" type="button">会话加载中…</button>
-            <div id="sessionDropdown" class="session-dropdown" role="menu" aria-hidden="true"></div>
-          </div>
-          <span id="agentStatusBadge" class="agent-status-badge" data-status="idle">空闲</span>
-          <button id="newSessionBtn" type="button">新建会话</button>
-          <nav class="topbar-config-nav" aria-label="配置入口">
-            <a class="ghost-button" href="/mcp-config.html">MCP</a>
-            <a class="ghost-button" href="/tools.html">工具</a>
-            <a class="ghost-button" href="/skills.html">Skill</a>
-            <a class="ghost-button" href="/whitelist.html">白名单</a>
-            <a class="ghost-button" href="/snapshots.html">快照</a>
-            <a class="ghost-button" href="/project-memory.html">项目知识</a>
-          </nav>
-          <div class="status-pill">运行中 · Runtime + Web</div>
+          <span id="agentStatusBadge" class="agent-status-badge" data-status="idle" aria-live="polite">空闲</span>
+          <span class="profile-chip"><i class="ph ph-lightning" aria-hidden="true"></i> DeepSeek · Flash</span>
+          <button id="topRunBtn" class="primary-button" type="button"><i class="ph ph-play" aria-hidden="true"></i>运行任务</button>
         </div>
       </header>
 
-      <main id="workspaceLayout" class="workspace-layout">
-        <section class="panel chat-panel resizable-panel" data-panel="chat">
-          <div class="panel-header">
-            <h2>对话</h2>
-            <button id="refreshBtn" type="button">刷新工作区</button>
+      <div class="workbench-frame">
+        <nav class="navigation-rail" aria-label="主导航">
+          <button class="rail-item active" type="button" data-workbench-target="editor" aria-label="工作台" title="工作台"><i class="ph ph-layout" aria-hidden="true"></i><span>工作台</span></button>
+          <button class="rail-item" type="button" data-workbench-target="tree" aria-label="文件" title="文件"><i class="ph ph-files" aria-hidden="true"></i><span>文件</span></button>
+          <button class="rail-item" type="button" data-workbench-target="chat" aria-label="对话" title="对话"><i class="ph ph-chats-circle" aria-hidden="true"></i><span>对话</span></button>
+          <a class="rail-item" href="/skills.html" aria-label="技能" title="技能"><i class="ph ph-magic-wand" aria-hidden="true"></i><span>技能</span></a>
+          <a class="rail-item" href="/snapshots.html" aria-label="快照" title="快照"><i class="ph ph-clock-counter-clockwise" aria-hidden="true"></i><span>快照</span></a>
+          <span class="rail-divider" aria-hidden="true"></span>
+          <a class="rail-item" href="/mcp-config.html" aria-label="MCP 配置" title="MCP 配置"><i class="ph ph-plugs-connected" aria-hidden="true"></i><span>MCP</span></a>
+          <a class="rail-item" href="/tools.html" aria-label="工具配置" title="工具配置"><i class="ph ph-wrench" aria-hidden="true"></i><span>工具</span></a>
+          <a class="rail-item" href="/whitelist.html" aria-label="白名单" title="白名单"><i class="ph ph-shield-check" aria-hidden="true"></i><span>权限</span></a>
+          <a class="rail-item rail-item-bottom" href="/project-memory.html" aria-label="项目知识" title="项目知识"><i class="ph ph-brain" aria-hidden="true"></i><span>知识</span></a>
+        </nav>
+
+        <div class="mobile-view-tabs" role="tablist" aria-label="工作区视图">
+          <button type="button" role="tab" data-workbench-target="chat">对话</button>
+          <button type="button" role="tab" data-workbench-target="editor" aria-selected="true">编辑器</button>
+          <button type="button" role="tab" data-workbench-target="tree">文件</button>
+          <button type="button" role="tab" data-workbench-target="inspector">运行详情</button>
+        </div>
+
+        <aside class="explorer-panel workbench-view-panel" data-workbench-panel="tree">
+          <div class="explorer-heading">
+            <div><span class="section-kicker">PROJECT</span><h2>项目</h2></div>
+            <button id="refreshBtn" class="icon-button" type="button" aria-label="刷新工作区" title="刷新工作区"><i class="ph ph-arrow-clockwise" aria-hidden="true"></i></button>
           </div>
-          <div id="chatLog" class="chat-log"></div>
-          <form id="chatForm" class="chat-form">
-            <textarea id="promptInput" placeholder="输入你的需求，例如：生成一个登录页并补充接口说明"></textarea>
-            <button type="submit">发送给 Agent</button>
-          </form>
-        </section>
-
-        <div class="panel-resizer" data-resizer="chat-editor" aria-hidden="true"></div>
-
-        <section class="panel editor-panel resizable-panel" data-panel="editor">
-          <div class="panel-header">
-            <h2>编辑器</h2>
-            <div class="editor-header-right">
-              <span id="editorSaveBadge" class="save-badge" data-state="idle" title="未打开文件">未打开</span>
-              <button id="snapshotBtn" type="button" class="ghost-button editor-snapshot-btn">创建快照</button>
-              <span>当前文件</span>
+          <div id="workspaceBar" class="workspace-bar">
+            <div class="workspace-input-wrap">
+              <i class="ph ph-folder-open workspace-input-icon" aria-hidden="true"></i>
+              <input id="workspacePathInput" type="text" aria-label="工作区路径" placeholder="加载项目路径" autocomplete="off" spellcheck="false" />
+              <ul id="workspaceSuggestList" class="suggest-list"></ul>
             </div>
+            <button type="button" id="loadWorkspaceBtn" class="icon-button" aria-label="加载工作区" title="加载工作区"><i class="ph ph-arrow-right" aria-hidden="true"></i></button>
           </div>
-          <textarea id="editor" spellcheck="false"></textarea>
-        </section>
-
-        <div class="panel-resizer" data-resizer="editor-tree" aria-hidden="true"></div>
-
-        <aside class="panel sidebar resizable-panel" data-panel="tree">
-          <div class="panel-header tree-header">
-            <div class="tree-header-title">
-              <h2>工作区文件树</h2>
-              <span id="currentFile">未打开文件</span>
-            </div>
-            <div class="tree-header-actions">
-              <div class="new-menu-wrap">
-                <button id="newItemBtn" type="button" class="ghost-button">新建</button>
-                <div id="newItemMenu" class="new-item-menu" role="menu" aria-hidden="true">
-                  <button type="button" data-kind="file" role="menuitem">新建文件</button>
-                  <button type="button" data-kind="folder" role="menuitem">新建文件夹</button>
-                </div>
+          <div class="explorer-section-header">
+            <span>文件</span>
+            <div class="new-menu-wrap">
+              <button id="newItemBtn" type="button" class="icon-button" aria-label="新建文件或文件夹" title="新建"><i class="ph ph-plus" aria-hidden="true"></i></button>
+              <div id="newItemMenu" class="new-item-menu" role="menu" aria-hidden="true">
+                <button type="button" data-kind="file" role="menuitem"><i class="ph ph-file-plus" aria-hidden="true"></i>新建文件</button>
+                <button type="button" data-kind="folder" role="menuitem"><i class="ph ph-folder-plus" aria-hidden="true"></i>新建文件夹</button>
               </div>
             </div>
           </div>
           <div id="fileTree" class="file-tree"></div>
-        </aside>
-      </main>
-
-      <details id="logPanel" class="panel log-panel collapsible-panel">
-        <summary class="panel-header collapsible-header">
-          <div>
-            <h2>Agent 执行摘要</h2>
-            <span>计划 / 状态 / 结果(默认折叠,点击展开)</span>
+          <div class="explorer-sessions">
+            <div class="explorer-section-header"><span>会话</span><button id="newSessionBtn" type="button" class="icon-button" aria-label="新建会话" title="新建会话"><i class="ph ph-plus" aria-hidden="true"></i></button></div>
+            <div class="session-switcher-wrap">
+              <button id="sessionBadge" class="session-badge" type="button"><i class="ph ph-chat-circle-dots" aria-hidden="true"></i><span>会话加载中…</span></button>
+              <div id="sessionDropdown" class="session-dropdown" role="menu" aria-hidden="true"></div>
+            </div>
           </div>
-          <span class="collapsible-indicator" aria-hidden="true">▾</span>
-        </summary>
+        </aside>
+
+        <main id="workspaceLayout" class="workspace-layout workbench-view-panel" data-workbench-panel="workspace">
+          <div class="workspace-tabs" role="tablist" aria-label="主要工作区">
+            <button class="workspace-tab active" type="button" role="tab" data-center-view="editor" aria-selected="true"><i class="ph ph-code" aria-hidden="true"></i>编辑器</button>
+            <button class="workspace-tab" type="button" role="tab" data-center-view="chat" aria-selected="false"><i class="ph ph-chats" aria-hidden="true"></i>对话</button>
+            <span class="workspace-tab-spacer"></span>
+            <span id="editorSaveBadge" class="save-badge" data-state="idle" title="未打开文件">未打开</span>
+            <button id="snapshotBtn" type="button" class="icon-button" aria-label="创建快照" title="创建快照"><i class="ph ph-camera" aria-hidden="true"></i></button>
+          </div>
+
+          <section class="workspace-pane editor-panel active" data-center-panel="editor" aria-label="代码编辑器">
+            <div class="editor-context"><i class="ph ph-file-code" aria-hidden="true"></i><span id="currentFile">未打开文件</span></div>
+            <textarea id="editor" aria-label="代码编辑器" spellcheck="false" placeholder="从左侧文件树选择一个文件开始编辑"></textarea>
+          </section>
+
+          <section class="workspace-pane chat-panel" data-center-panel="chat" aria-label="Agent 对话">
+            <div class="chat-pane-header"><div><span class="section-kicker">AGENT</span><h2>对话</h2></div><span class="chat-pane-hint">工具调用和执行结果会实时显示在这里</span></div>
+            <div id="chatLog" class="chat-log" aria-live="polite"></div>
+          </section>
+
+          <form id="chatForm" class="chat-form composer-card">
+            <label for="promptInput">给 Agent 新指令，或在运行中追加 steering</label>
+            <textarea id="promptInput" placeholder="描述目标、约束和验收标准…"></textarea>
+            <div class="composer-actions">
+              <div class="composer-context"><span><i class="ph ph-paperclip" aria-hidden="true"></i>当前文件上下文</span><span><i class="ph ph-shield" aria-hidden="true"></i>默认权限</span></div>
+              <button type="submit" class="primary-button"><i class="ph ph-paper-plane-tilt" aria-hidden="true"></i>发送任务</button>
+            </div>
+            <div class="composer-footer"><span>Enter 发送 · Shift + Enter 换行</span><span>执行前会应用项目权限与 Hook</span></div>
+          </form>
+        </main>
+
+        <aside class="run-inspector workbench-view-panel" data-workbench-panel="inspector">
+          <div class="inspector-heading">
+            <div><span class="section-kicker">RUNTIME</span><h2>Run Inspector</h2></div>
+            <span id="inspectorStatusBadge" class="attempt-badge">READY</span>
+          </div>
+          <div class="inspector-runtime-meta"><span id="inspectorPhaseLabel">等待任务</span><span id="inspectorUpdatedAt">--:--:--</span></div>
+          <details id="logPanel" class="log-panel collapsible-panel" open>
+            <summary class="panel-header collapsible-header">
+              <div><h2>执行计划</h2><span>状态、事件与结果</span></div>
+              <i class="ph ph-caret-down collapsible-indicator" aria-hidden="true"></i>
+            </summary>
         <div class="task-status-row">
           <div class="task-status-steps" id="taskStatusSteps" aria-label="任务状态"></div>
-          <button id="retryLastTaskBtn" type="button" class="ghost-button" title="重新发送上一条用户需求">重试上一任务</button>
+          <button id="retryLastTaskBtn" type="button" class="ghost-button" title="重新发送上一条用户需求"><i class="ph ph-arrow-counter-clockwise" aria-hidden="true"></i>重试</button>
         </div>
         <div id="waitingUserPanel" class="waiting-user-panel hidden" role="region" aria-label="需要用户确认">
           <div class="waiting-user-header">
@@ -129,10 +152,16 @@
         </div>
         <div id="structuredSummary" class="structured-summary"></div>
         <div class="task-memory-cta">
-          <button id="appendLastTaskMemoryBtn" type="button" class="ghost-button" disabled>💾 把这次任务经验加入项目知识</button>
+          <button id="appendLastTaskMemoryBtn" type="button" class="ghost-button" disabled><i class="ph ph-brain" aria-hidden="true"></i>保存到项目知识</button>
         </div>
         <pre id="summary" class="summary-box"></pre>
-      </details>
+          </details>
+          <div class="inspector-provenance">
+            <span class="section-kicker">PROVENANCE</span>
+            <dl><div><dt>Profile</dt><dd>native</dd></div><div><dt>Model</dt><dd>DeepSeek Flash</dd></div><div><dt>Workspace</dt><dd>local</dd></div></dl>
+          </div>
+        </aside>
+      </div>
     </div>
 
     <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="true"></div>

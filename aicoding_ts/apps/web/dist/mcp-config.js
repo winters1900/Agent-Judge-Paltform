@@ -12,6 +12,11 @@ const enabledInput = document.querySelector('#mcpEnabled');
 const refreshMcpListBtn = document.querySelector('#refreshMcpBtn');
 const saveBtn = document.querySelector('#saveMcpBtn');
 const STORAGE_KEY = 'externalMcpServers';
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (character) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[character] ?? character);
+}
 function loadConfigs() {
     try {
         return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]');
@@ -73,13 +78,13 @@ function renderServerList(configs, tools = []) {
         const serverTools = tools.filter((tool) => tool.server === config.name);
         card.innerHTML = `
       <div class="mcp-server-card-header">
-        <strong>${config.name}</strong>
+        <strong>${escapeHtml(config.name)}</strong>
         <span class="mcp-badge ${config.enabled === false ? 'off' : 'on'}">${config.enabled === false ? '禁用' : '启用'}</span>
       </div>
-      <div class="mcp-server-meta">类型：${config.type}</div>
-      <div class="mcp-server-meta">${config.type === 'http' ? config.url : config.command}</div>
-      <div class="mcp-server-tools">${serverTools.length ? serverTools.map((tool) => `<span class="mcp-tool-pill">${tool.name}</span>`).join('') : '<span class="muted">未发现工具</span>'}</div>
-      <button class="mcp-delete-btn" data-name="${config.name}">删除</button>
+      <div class="mcp-server-meta">类型：${escapeHtml(config.type)}</div>
+      <div class="mcp-server-meta">${escapeHtml(config.type === 'http' ? config.url : config.command)}</div>
+      <div class="mcp-server-tools">${serverTools.length ? serverTools.map((tool) => `<span class="mcp-tool-pill">${escapeHtml(tool.name)}</span>`).join('') : '<span class="muted">未发现工具</span>'}</div>
+      <button class="mcp-delete-btn">删除</button>
     `;
         card.addEventListener('click', (e) => {
             if (e.target.classList.contains('mcp-delete-btn'))

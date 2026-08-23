@@ -68,7 +68,7 @@ const SHELL_WRAPPER_TOKENS = new Set([
 ]);
 
 /** 禁止的 shell 元字符（execFile 虽不走 shell，但可防止误传与后续扩展） */
-const FORBIDDEN_METACHAR = /[;&|`$<>]|(?:\$\()|(?:\|\|)|(?:&&)/;
+const FORBIDDEN_METACHAR = /[;&|`$<>%!^\r\n]|(?:\$\()|(?:\|\|)|(?:&&)/;
 
 export function normalizeCommand(command: string): string {
   return command.trim().replace(/\s+/g, ' ');
@@ -94,7 +94,7 @@ function matchWhitelistEntry(command: string, entry: WhitelistEntry): boolean {
     case 'exact':
       return normalized === pattern;
     case 'prefix':
-      return normalized.startsWith(pattern);
+      return normalized === pattern || normalized.startsWith(`${pattern} `);
     case 'command':
       return getCommandBase(normalized) === pattern.toLowerCase();
     default:
@@ -142,7 +142,7 @@ export function validateCommand(
     };
   }
 
-  if (FORBIDDEN_METACHAR.test(normalizedCommand)) {
+  if (FORBIDDEN_METACHAR.test(command)) {
     return {
       allowed: false,
       needsConfirmation: false,
@@ -208,21 +208,5 @@ function riskReason(risk: CommandRisk, command: string): string {
 
 export function suggestWhitelistPattern(command: string): Pick<WhitelistEntry, 'pattern' | 'matchType' | 'label'> {
   const normalized = normalizeCommand(command);
-  const base = getCommandBase(normalized);
-  const parts = normalized.split(/\s+/);
-
-  if (parts.length <= 1) {
-    return { pattern: normalized, matchType: 'exact', label: normalized };
-  }
-
-  if (/^(npm|yarn|pnpm)\s+run\s+\S+$/i.test(normalized)) {
-    const prefix = parts.slice(0, 3).join(' ');
-    return { pattern: prefix, matchType: 'prefix', label: `${prefix} *` };
-  }
-
-  if (/^(npm|yarn|pnpm)\s+(install|i|test|build|lint)\b/i.test(normalized)) {
-    return { pattern: `${parts[0]} ${parts[1]}`, matchType: 'prefix', label: `${parts[0]} ${parts[1]} *` };
-  }
-
-  return { pattern: base, matchType: 'command', label: `命令: ${base}` };
+  return { pattern: normalized, matchType: 'exact', label: normalized };
 }

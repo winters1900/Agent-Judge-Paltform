@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { lookup } from 'node:dns/promises';
 
 export type ExternalMcpServerConfig =
   | {
@@ -41,6 +42,7 @@ type JsonRpcResponse = {
 type Transport = {
   listTools(): Promise<ExternalMcpTool[]>;
   callTool(toolName: string, args?: Record<string, unknown>): Promise<unknown>;
+  dispose?(): void;
 };
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -52,6 +54,17 @@ function normalizeToolName(serverName: string, toolName: string) {
 }
 
 async function postJson(url: string, body: JsonRpcRequest, headers: Record<string, string> = {}) {
+  const parsed = new URL(url);
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw new Error('MCP HTTP URL must use HTTP(S) without embedded credentials');
+  }
+  const allowPrivate = process.env.ALLOW_PRIVATE_MCP_NETWORK === 'true';
+  const addresses = await lookup(parsed.hostname, { all: true });
+  const isPrivate = (address: string) => /^(?:127\.|10\.|192\.168\.|169\.254\.|0\.|::1$|fc|fd|fe80)/i.test(address)
+    || /^172\.(?:1[6-9]|2\d|3[01])\./.test(address);
+  if (!allowPrivate && (parsed.hostname === 'localhost' || addresses.some((item) => isPrivate(item.address)))) {
+    throw new Error(`MCP URL resolves to a private or loopback address: ${parsed.hostname}`);
+  }
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -60,6 +73,8 @@ async function postJson(url: string, body: JsonRpcRequest, headers: Record<strin
       ...headers,
     },
     body: JSON.stringify(body),
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) {
     const text = await response.text().catch(() => '');
@@ -102,21 +117,33 @@ function createStdioTransport(config: Extract<ExternalMcpServerConfig, { type: '
   const pending = new Map<string, { resolve: (value: unknown) => void; reject: (reason?: unknown) => void }>();
   let buffer = '';
 
+  function rejectPending(reason: Error) {
+    for (const item of pending.values()) item.reject(reason);
+    pending.clear();
+  }
+
   function ensureChild() {
     if (child) return child;
     if (initError) throw initError;
     try {
       child = spawn(config.command, config.args ?? [], {
-        env: { ...(process.env as Record<string, string | undefined>), ...(config.env ?? {}) },
+        env: {
+          ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/(?:api[_-]?key|token|secret|password|credential|private[_-]?key)/i.test(name))),
+          ...(config.env ?? {}),
+        },
         stdio: ['pipe', 'pipe', 'pipe'],
-        shell: true,
+        shell: false,
+        detached: process.platform !== 'win32',
+        windowsHide: true,
       } as Record<string, unknown>);
     } catch (err) {
       initError = err instanceof Error ? err : new Error(String(err));
       throw initError;
     }
-    child.on('error', (err: Error) => { initError = err; child = null; });
-    child.on('exit', () => { child = null; });
+    child.stdout.on('data', childStdout);
+    child.stderr.on('data', () => { /* intentionally not forwarded: may contain secrets */ });
+    child.on('error', (err: Error) => { initError = err; child = null; rejectPending(err); });
+    child.on('exit', () => { child = null; rejectPending(new Error(`MCP stdio process exited: ${config.name}`)); });
     return child;
   }
 
@@ -147,8 +174,6 @@ function createStdioTransport(config: Extract<ExternalMcpServerConfig, { type: '
   function request(method: string, params?: unknown) {
     const id = String(nextId++);
     const c = ensureChild();
-    c.stdout.on('data', childStdout);
-    c.stderr.on('data', () => { /* ignore */ });
     return new Promise<unknown>((resolve, reject) => {
       pending.set(id, { resolve, reject });
       c.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
@@ -179,6 +204,20 @@ function createStdioTransport(config: Extract<ExternalMcpServerConfig, { type: '
       const result = asObject(await request('tools/call', { name: toolName, arguments: args }));
       return 'data' in result ? result.data : result;
     },
+    dispose() {
+      const active = child;
+      child = null;
+      rejectPending(new Error(`MCP stdio server removed: ${config.name}`));
+      if (!active?.pid) return;
+      if (process.platform === 'win32') {
+        const killer = spawn('taskkill', ['/pid', String(active.pid), '/t', '/f'], {
+          stdio: 'ignore', shell: false, windowsHide: true,
+        } as Record<string, unknown>);
+        (killer as unknown as { unref?: () => void }).unref?.();
+      } else {
+        try { process.kill(-active.pid, 'SIGTERM'); } catch { active.kill?.('SIGTERM'); }
+      }
+    },
   };
 }
 
@@ -186,6 +225,12 @@ export function createExternalMcpRegistry(configs: ExternalMcpServerConfig[]) {
   const transports: Array<{ config: ExternalMcpServerConfig; transport: Transport }> = [];
 
   function addServer(config: ExternalMcpServerConfig) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(config.name) || config.name.includes('__')) {
+      throw new Error(`Invalid MCP server name: ${config.name}`);
+    }
+    if (config.type === 'stdio' && process.env.ALLOW_STDIO_MCP !== 'true') {
+      throw new Error('stdio MCP is disabled; set ALLOW_STDIO_MCP=true only for trusted local servers');
+    }
     removeServer(config.name);
     const transport = config.type === 'stdio' ? createStdioTransport(config) : createHttpTransport(config);
     transports.push({ config, transport });
@@ -193,7 +238,10 @@ export function createExternalMcpRegistry(configs: ExternalMcpServerConfig[]) {
 
   function removeServer(name: string) {
     const idx = transports.findIndex((t) => t.config.name === name);
-    if (idx >= 0) transports.splice(idx, 1);
+    if (idx >= 0) {
+      const [removed] = transports.splice(idx, 1);
+      removed.transport.dispose?.();
+    }
   }
 
   // Initialize from constructor configs
@@ -215,7 +263,7 @@ export function createExternalMcpRegistry(configs: ExternalMcpServerConfig[]) {
       return all;
     },
     async callTool(qualifiedName: string, args: Record<string, unknown> = {}) {
-      const match = /^mcp__([^_]+)__(.+)$/.exec(qualifiedName);
+      const match = /^mcp__(.+?)__(.+)$/.exec(qualifiedName);
       if (!match) throw new Error(`Invalid external MCP tool name: ${qualifiedName}`);
       const [, serverName, toolName] = match;
       const item = transports.find((t) => t.config.name === serverName);
@@ -228,7 +276,9 @@ export function createExternalMcpRegistry(configs: ExternalMcpServerConfig[]) {
     addServer,
     removeServer,
     listServers() {
-      return transports.map((t) => ({ ...t.config }));
+      return transports.map((t) => t.config.type === 'http'
+        ? { ...t.config, headers: Object.fromEntries(Object.keys(t.config.headers ?? {}).map((name) => [name, '<redacted>'])) }
+        : { ...t.config, env: Object.fromEntries(Object.keys(t.config.env ?? {}).map((name) => [name, '<redacted>'])) });
     },
     normalizeToolName,
   };

@@ -1,12 +1,22 @@
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DEFAULT_PROJECT_ID } from '../shared/index.ts';
 import type { Session, SessionMeta, TaskSummary, ChatMessage } from '../shared/types.ts';
+import { assertSafePathSegment } from '../security/path-policy.ts';
 
 export type { Session, TaskSummary, ChatMessage };
 
+const SESSION_ID_PATTERN = /^session-(?:\d{10,17}|[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i;
+
+export function validateSessionId(sessionId: string): string {
+  const value = assertSafePathSegment(sessionId);
+  if (!SESSION_ID_PATTERN.test(value)) throw new Error(`Invalid session id: ${sessionId}`);
+  return value;
+}
+
 export function createSessionStore(options: { projectId?: string } = {}) {
-  const projectId = options.projectId ?? DEFAULT_PROJECT_ID;
+  const projectId = assertSafePathSegment(options.projectId ?? DEFAULT_PROJECT_ID);
   const projectDir = join(process.cwd(), 'workspaces', projectId);
   const sessionsDir = join(process.cwd(), 'workspaces', projectId, 'sessions');
   const currentFile = join(sessionsDir, 'current.json');
@@ -39,14 +49,20 @@ export function createSessionStore(options: { projectId?: string } = {}) {
   }
 
   function sessionPath(sessionId: string) {
-    return join(sessionsDir, `${sessionId}.json`);
+    return join(sessionsDir, `${validateSessionId(sessionId)}.json`);
+  }
+
+  async function writeJsonAtomic(path: string, value: unknown) {
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    await writeFile(temporary, JSON.stringify(value, null, 2), 'utf8');
+    await rename(temporary, path);
   }
 
   async function getCurrentSessionId(): Promise<string | null> {
     try {
       const raw = await readFile(currentFile, 'utf8');
       const data = JSON.parse(raw) as { currentSessionId?: string };
-      return data.currentSessionId ?? null;
+      return data.currentSessionId ? validateSessionId(data.currentSessionId) : null;
     } catch {
       return null;
     }
@@ -54,7 +70,7 @@ export function createSessionStore(options: { projectId?: string } = {}) {
 
   async function setCurrentSessionId(sessionId: string) {
     await ensureDir();
-    await writeFile(currentFile, JSON.stringify({ currentSessionId: sessionId }, null, 2), 'utf8');
+    await writeJsonAtomic(currentFile, { currentSessionId: validateSessionId(sessionId) });
   }
 
   async function loadSession(sessionId: string): Promise<Session | null> {
@@ -69,12 +85,12 @@ export function createSessionStore(options: { projectId?: string } = {}) {
   async function saveSession(session: Session): Promise<Session> {
     await ensureDir();
     const updated: Session = { ...session, updatedAt: new Date().toISOString() };
-    await writeFile(sessionPath(session.sessionId), JSON.stringify(updated, null, 2), 'utf8');
+    await writeJsonAtomic(sessionPath(session.sessionId), updated);
     return updated;
   }
 
   async function createSession(): Promise<Session> {
-    const sessionId = `session-${Date.now()}`;
+    const sessionId = `session-${randomUUID()}`;
     const session: Session = {
       sessionId,
       createdAt: new Date().toISOString(),
@@ -115,6 +131,20 @@ export function createSessionStore(options: { projectId?: string } = {}) {
     const session = await loadSession(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
     return saveSession({ ...session, taskSummaries: [...session.taskSummaries, summary] });
+  }
+
+  async function rewindSession(sessionId: string, messageCount: number, taskSummaryCount: number): Promise<Session> {
+    const session = await loadSession(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (!Number.isInteger(messageCount) || messageCount < 0 || !Number.isInteger(taskSummaryCount) || taskSummaryCount < 0) {
+      throw new Error('Invalid session checkpoint');
+    }
+    return saveSession({
+      ...session,
+      messages: session.messages.slice(0, messageCount),
+      taskSummaries: session.taskSummaries.slice(0, taskSummaryCount),
+      activeTaskId: null,
+    });
   }
 
   async function readProjectMemory(): Promise<string> {
@@ -225,7 +255,7 @@ export function createSessionStore(options: { projectId?: string } = {}) {
       await rm(sessionPath(sessionId), { force: true });
       const currentId = await getCurrentSessionId();
       if (currentId === sessionId) {
-        await writeFile(currentFile, JSON.stringify({ currentSessionId: null }, null, 2), 'utf8');
+        await writeJsonAtomic(currentFile, { currentSessionId: null });
       }
       return true;
     } catch {
@@ -275,6 +305,7 @@ export function createSessionStore(options: { projectId?: string } = {}) {
     getOrCreateCurrentSession,
     appendMessages,
     appendTaskSummary,
+    rewindSession,
     readProjectMemory,
     getProjectMemory,
     writeProjectMemory,

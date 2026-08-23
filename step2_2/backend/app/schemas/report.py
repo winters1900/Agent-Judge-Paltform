@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -12,7 +13,7 @@ class ReportCreate(BaseModel):
 
 
 class ReportExportRequest(BaseModel):
-    report_format: str = "pdf"
+    report_format: Literal["json", "csv", "pdf"] = "pdf"
 
 
 class ReportResponse(ReportCreate):

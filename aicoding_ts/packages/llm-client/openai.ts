@@ -6,6 +6,8 @@ type OpenAiCompatClientOptions = {
   model: string;
   doubaoCompat?: boolean;
   defaults?: {
+    thinking?: { type: string };
+    reasoning_effort?: string;
     temperature?: number;
     top_p?: number;
     max_tokens?: number;
@@ -39,22 +41,33 @@ export function createOpenAiCompatClient(options: OpenAiCompatClientOptions): Ll
   const { baseUrl, apiKey, model, doubaoCompat = false, defaults = {} } = options;
 
   async function chatCompletions(payload: Record<string, unknown>, stream: boolean) {
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        Accept: stream ? 'text/event-stream' : 'application/json',
-      },
-      body: JSON.stringify({ model, ...payload }),
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      throw new Error(`LLM request failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`);
+    const maxRetries = Math.min(5, Math.max(0, Math.trunc(defaults.max_retries ?? 0)));
+    const configuredTimeout = defaults.timeout ?? 60_000;
+    const timeoutMs = Number.isFinite(configuredTimeout) ? Math.min(900_000, Math.max(1_000, configuredTimeout)) : 60_000;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const response = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            Accept: stream ? 'text/event-stream' : 'application/json',
+          },
+          body: JSON.stringify({ model, ...payload }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (response.ok) return response;
+        const errorText = await response.text().catch(() => '');
+        const retryable = response.status === 429 || response.status >= 500;
+        if (!retryable || attempt === maxRetries) {
+          throw new Error(`LLM request failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`);
+        }
+      } catch (error) {
+        if (attempt === maxRetries || (error instanceof Error && error.message.startsWith('LLM request failed:'))) throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, 250 * (2 ** attempt))));
     }
-
-    return response;
+    throw new Error('LLM request failed after retries');
   }
 
   async function createMessage(messages: unknown[], options: ChatOptions = {}) {
@@ -67,11 +80,11 @@ export function createOpenAiCompatClient(options: OpenAiCompatClientOptions): Ll
 
     if (payload.top_p === undefined) delete payload.top_p;
 
-    if (doubaoCompat || options.thinking) {
-      payload.thinking = options.thinking ?? { type: 'enabled' };
+    if (doubaoCompat || options.thinking || defaults.thinking) {
+      payload.thinking = options.thinking ?? defaults.thinking ?? { type: 'enabled' };
     }
-    if (doubaoCompat || options.reasoning_effort) {
-      payload.reasoning_effort = options.reasoning_effort ?? 'medium';
+    if (doubaoCompat || options.reasoning_effort || defaults.reasoning_effort) {
+      payload.reasoning_effort = options.reasoning_effort ?? defaults.reasoning_effort ?? 'medium';
     }
 
     if (options.tools) payload.tools = options.tools;
@@ -94,11 +107,11 @@ export function createOpenAiCompatClient(options: OpenAiCompatClientOptions): Ll
 
     if (payload.top_p === undefined) delete payload.top_p;
 
-    if (doubaoCompat || options.thinking) {
-      payload.thinking = options.thinking ?? { type: 'enabled' };
+    if (doubaoCompat || options.thinking || defaults.thinking) {
+      payload.thinking = options.thinking ?? defaults.thinking ?? { type: 'enabled' };
     }
-    if (doubaoCompat || options.reasoning_effort) {
-      payload.reasoning_effort = options.reasoning_effort ?? 'medium';
+    if (doubaoCompat || options.reasoning_effort || defaults.reasoning_effort) {
+      payload.reasoning_effort = options.reasoning_effort ?? defaults.reasoning_effort ?? 'medium';
     }
 
     if (options.tools) payload.tools = options.tools;

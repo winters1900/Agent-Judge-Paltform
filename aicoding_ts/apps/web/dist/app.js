@@ -35,10 +35,15 @@ const sessionBadge = document.querySelector('#sessionBadge');
 const sessionDropdown = document.querySelector('#sessionDropdown');
 const agentStatusBadge = document.querySelector('#agentStatusBadge');
 const newSessionBtn = document.querySelector('#newSessionBtn');
+const topRunBtn = document.querySelector('#topRunBtn');
 const workspacePathInput = document.querySelector('#workspacePathInput');
 const workspaceSuggestList = document.querySelector('#workspaceSuggestList');
 const loadWorkspaceBtn = document.querySelector('#loadWorkspaceBtn');
 const appendLastTaskMemoryBtn = document.querySelector('#appendLastTaskMemoryBtn');
+const inspectorStatusBadge = document.querySelector('#inspectorStatusBadge');
+const inspectorPhaseLabel = document.querySelector('#inspectorPhaseLabel');
+const inspectorUpdatedAt = document.querySelector('#inspectorUpdatedAt');
+const sessionBadgeLabel = sessionBadge.querySelector('span');
 let selectedFile = null;
 let currentFileContent = '';
 let workspaceCache = [];
@@ -60,6 +65,60 @@ let statusHistory = [];
 let lastRunCommandDetail = null;
 let shouldScrollTreeToActive = false;
 let lastProjectMemoryEntry = null;
+function setCurrentSession(sessionId) {
+    currentSessionId = sessionId;
+    const shortId = sessionId.replace('session-', '').slice(-6);
+    sessionBadgeLabel.textContent = `会话 #${shortId}`;
+    sessionBadge.title = sessionId;
+}
+let activeWorkbenchView = 'editor';
+function setCenterView(view) {
+    document.querySelectorAll('[data-center-view]').forEach((button) => {
+        const active = button.dataset.centerView === view;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-selected', String(active));
+    });
+    document.querySelectorAll('[data-center-panel]').forEach((panel) => {
+        panel.classList.toggle('active', panel.dataset.centerPanel === view);
+    });
+}
+function setWorkbenchView(view) {
+    activeWorkbenchView = view;
+    if (view === 'chat' || view === 'editor')
+        setCenterView(view);
+    document.querySelectorAll('[data-workbench-target]').forEach((control) => {
+        const active = control.dataset.workbenchTarget === view;
+        control.classList.toggle('active', active);
+        if (control.getAttribute('role') === 'tab') {
+            control.setAttribute('aria-selected', String(active));
+        }
+    });
+    const compact = window.matchMedia('(max-width: 1199px)').matches;
+    const explorer = document.querySelector('[data-workbench-panel="tree"]');
+    const workspace = document.querySelector('[data-workbench-panel="workspace"]');
+    const inspector = document.querySelector('[data-workbench-panel="inspector"]');
+    [explorer, workspace, inspector].forEach((panel) => panel.classList.remove('compact-active'));
+    if (!compact || view === 'chat' || view === 'editor')
+        workspace.classList.add('compact-active');
+    if (compact && view === 'tree')
+        explorer.classList.add('compact-active');
+    if (compact && view === 'inspector')
+        inspector.classList.add('compact-active');
+}
+document.querySelectorAll('[data-workbench-target]').forEach((control) => {
+    control.addEventListener('click', () => {
+        const view = control.dataset.workbenchTarget;
+        if (view)
+            setWorkbenchView(view);
+    });
+});
+document.querySelectorAll('[data-center-view]').forEach((button) => {
+    button.addEventListener('click', () => {
+        const view = button.dataset.centerView;
+        if (view)
+            setWorkbenchView(view);
+    });
+});
 const layoutState = {
     chat: 34,
     editor: 40,
@@ -86,7 +145,9 @@ function persistLayoutState() {
     localStorage.setItem('layoutState', JSON.stringify(layoutState));
 }
 function applyLayoutWidths() {
-    workspaceLayout.style.gridTemplateColumns = `${layoutState.chat}% 2px ${layoutState.editor}% 2px ${layoutState.tree}%`;
+    workspaceLayout.style.removeProperty('grid-template-columns');
+    workspaceLayout.dataset.layout = window.matchMedia('(max-width: 1199px)').matches ? 'compact' : 'desktop';
+    setWorkbenchView(activeWorkbenchView);
 }
 function clampLayoutState() {
     const total = layoutState.chat + layoutState.editor + layoutState.tree;
@@ -243,6 +304,31 @@ const TASK_PHASES = [
     { key: 'waiting_user', label: '等待确认' },
     { key: 'succeeded', label: '完成' },
 ];
+const TASK_PHASE_LABELS = {
+    idle: '等待任务',
+    planning: '正在规划',
+    context_loading: '正在加载上下文',
+    editing: '正在修改文件',
+    validating: '正在验证结果',
+    waiting_user: '等待用户确认',
+    succeeded: '任务已完成',
+    failed: '任务执行失败',
+};
+function renderInspectorPhase() {
+    inspectorPhaseLabel.textContent = TASK_PHASE_LABELS[lastTaskPhase];
+    inspectorUpdatedAt.textContent = lastTaskPhaseUpdatedAt ? formatTime(lastTaskPhaseUpdatedAt) : '--:--:--';
+    const badgeState = lastTaskPhase === 'failed'
+        ? 'failed'
+        : lastTaskPhase === 'succeeded'
+            ? 'succeeded'
+            : lastTaskPhase === 'waiting_user'
+                ? 'waiting'
+                : lastTaskPhase === 'idle'
+                    ? 'ready'
+                    : 'running';
+    inspectorStatusBadge.dataset.state = badgeState;
+    inspectorStatusBadge.textContent = badgeState.toUpperCase();
+}
 function setTaskPhase(phase, detail) {
     lastTaskPhase = phase;
     lastTaskPhaseUpdatedAt = Date.now();
@@ -251,6 +337,7 @@ function setTaskPhase(phase, detail) {
     pushStatusHistory(phase, detail);
     renderFailurePanel();
     renderTimeline();
+    renderInspectorPhase();
 }
 function renderTaskStatusSteps(detail) {
     const phaseIndex = TASK_PHASES.findIndex((p) => p.key === lastTaskPhase);
@@ -494,7 +581,7 @@ function renderStructuredSummary(result) {
     }
     if (toolResults.length > 0) {
         const brief = toolResults
-            .map((t) => `${t.name}${t.ok === undefined ? '' : t.ok ? ' ✅' : ' ❌'}`)
+            .map((t) => `${t.name}${t.ok === undefined ? '' : t.ok ? '（成功）' : '（失败）'}`)
             .join(' / ');
         mkRow('工具调用', mkValue(brief));
     }
@@ -631,7 +718,8 @@ loadWorkspaceBtn.addEventListener('click', async () => {
         return;
     hideSuggestList();
     loadWorkspaceBtn.disabled = true;
-    loadWorkspaceBtn.textContent = '加载中…';
+    loadWorkspaceBtn.innerHTML = '<i class="ph ph-circle-notch" aria-hidden="true"></i>';
+    loadWorkspaceBtn.title = '正在加载工作区';
     setWorkspaceError(null);
     try {
         const res = await fetch('/api/workspace/load', {
@@ -649,9 +737,7 @@ loadWorkspaceBtn.addEventListener('click', async () => {
         workspaceCache = data.tree ?? [];
         renderTree(workspaceCache);
         if (data.sessionId) {
-            currentSessionId = data.sessionId;
-            const shortId = data.sessionId.replace('session-', '').slice(-6);
-            sessionBadge.textContent = `会话 #${shortId}`;
+            setCurrentSession(data.sessionId);
         }
         chatLog.innerHTML = '';
         selectedFile = null;
@@ -667,7 +753,8 @@ loadWorkspaceBtn.addEventListener('click', async () => {
     }
     finally {
         loadWorkspaceBtn.disabled = false;
-        loadWorkspaceBtn.textContent = '加载';
+        loadWorkspaceBtn.innerHTML = '<i class="ph ph-arrow-right" aria-hidden="true"></i>';
+        loadWorkspaceBtn.title = '加载工作区';
     }
 });
 function setAgentStatus(status) {
@@ -681,6 +768,7 @@ function setAgentStatus(status) {
     agentStatusBadge.textContent = labels[status];
     const submitBtn = chatForm.querySelector('button[type="submit"]');
     submitBtn.disabled = status !== 'idle';
+    topRunBtn.disabled = status !== 'idle';
     promptInput.disabled = status !== 'idle';
     renderTaskStatusSteps();
 }
@@ -1191,8 +1279,10 @@ function renderTree(nodes) {
         }
         if (isFolder(node)) {
             const expanded = expandedFolders.has(fullPath);
-            const arrow = expanded ? '▾' : '▸';
-            row.innerHTML = `<span class="tree-arrow">${arrow}</span><span class="tree-icon">${expanded ? '📂' : '📁'}</span><span class="tree-label">${node.name}</span>`;
+            const arrowIcon = expanded ? 'ph-caret-down' : 'ph-caret-right';
+            const folderIcon = expanded ? 'ph-folder-open' : 'ph-folder';
+            row.innerHTML = `<span class="tree-arrow"><i class="ph ${arrowIcon}" aria-hidden="true"></i></span><span class="tree-icon"><i class="ph ${folderIcon}" aria-hidden="true"></i></span><span class="tree-label"></span>`;
+            row.querySelector('.tree-label').textContent = node.name;
             row.addEventListener('click', () => {
                 if (expandedFolders.has(fullPath)) {
                     expandedFolders.delete(fullPath);
@@ -1218,7 +1308,8 @@ function renderTree(nodes) {
             }
             return;
         }
-        row.innerHTML = `<span class="tree-arrow tree-arrow-spacer"></span><span class="tree-icon">📄</span><span class="tree-label">${node.name}</span>`;
+        row.innerHTML = `<span class="tree-arrow tree-arrow-spacer"></span><span class="tree-icon"><i class="ph ph-file" aria-hidden="true"></i></span><span class="tree-label"></span>`;
+        row.querySelector('.tree-label').textContent = node.name;
         row.addEventListener('click', () => openFile(fullPath));
         row.addEventListener('contextmenu', (event) => {
             event.preventDefault();
@@ -1261,13 +1352,41 @@ function renderTree(nodes) {
     });
     fileTree.removeEventListener('scroll', closeMenuOnScroll);
     fileTree.addEventListener('scroll', closeMenuOnScroll, { once: true });
+    updateTreeEmptyState();
 }
 async function loadWorkspace() {
-    const res = await fetch('/api/workspace');
-    const data = await res.json();
-    workspaceCache = data.tree;
-    renderTree(workspaceCache);
-    updateTreeEmptyState();
+    try {
+        const res = await fetch('/api/workspace');
+        if (!res.ok)
+            throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        workspaceCache = data.tree ?? [];
+        renderTree(workspaceCache);
+        updateTreeEmptyState();
+    }
+    catch (error) {
+        workspaceCache = [];
+        renderTree(workspaceCache);
+        updateTreeEmptyState();
+        showToast({ kind: 'error', title: '工作区加载失败', message: error.message });
+    }
+}
+async function loadCurrentSession() {
+    try {
+        const response = await fetch('/api/session');
+        if (!response.ok)
+            throw new Error(`HTTP ${response.status}`);
+        const session = await response.json();
+        if (!session.sessionId)
+            throw new Error('响应缺少 sessionId');
+        setCurrentSession(session.sessionId);
+    }
+    catch (error) {
+        currentSessionId = null;
+        sessionBadgeLabel.textContent = '会话不可用';
+        sessionBadge.title = error.message;
+        showToast({ kind: 'error', title: '会话加载失败', message: error.message });
+    }
 }
 function scheduleWorkspaceRefresh(delayMs = 0) {
     if (currentAutoRefreshTimer)
@@ -1302,7 +1421,8 @@ async function createSnapshot() {
     if (!input)
         return;
     snapshotBtn.disabled = true;
-    snapshotBtn.textContent = '创建中...';
+    snapshotBtn.innerHTML = '<i class="ph ph-circle-notch" aria-hidden="true"></i>';
+    snapshotBtn.title = '正在创建快照';
     try {
         const res = await fetch('/api/version/snapshot', {
             method: 'POST',
@@ -1325,7 +1445,8 @@ async function createSnapshot() {
     }
     finally {
         snapshotBtn.disabled = false;
-        snapshotBtn.textContent = '创建快照';
+        snapshotBtn.innerHTML = '<i class="ph ph-camera" aria-hidden="true"></i>';
+        snapshotBtn.title = '创建快照';
     }
 }
 async function openFile(path) {
@@ -1341,6 +1462,7 @@ async function openFile(path) {
         setSaveState('saved');
         shouldScrollTreeToActive = true;
         renderTree(workspaceCache);
+        setWorkbenchView('editor');
     }
     catch (err) {
         showToast({
@@ -1353,9 +1475,14 @@ async function openFile(path) {
     }
 }
 function updateTreeEmptyState() {
-    const emptyState = document.querySelector('#treeEmptyState');
-    if (emptyState)
-        emptyState.remove();
+    document.querySelector('#treeEmptyState')?.remove();
+    if (workspaceCache.length > 0)
+        return;
+    const emptyState = document.createElement('div');
+    emptyState.id = 'treeEmptyState';
+    emptyState.className = 'explorer-empty';
+    emptyState.innerHTML = '<i class="ph ph-folder-open" aria-hidden="true"></i><span>加载项目后在这里浏览文件</span>';
+    fileTree.appendChild(emptyState);
 }
 /**
  * 显示模板选择对话框
@@ -1545,15 +1672,15 @@ async function streamGenerateScaffold(projectName, templateId) {
                 }
                 else if (event.type === 'tool') {
                     generatedFileCount++;
-                    updateAssistant(`✓ 已生成 ${generatedFileCount} 个文件...\n\n${event.summary || '正在生成项目'}`);
+                    updateAssistant(`已生成 ${generatedFileCount} 个文件...\n\n${event.summary || '正在生成项目'}`);
                 }
                 else if (event.type === 'result') {
                     finalResult = event.result;
-                    updateAssistant(`✅ 项目骨架生成完成！\n\n${projectName} 项目已生成 ${generatedFileCount} 个文件。\n\n现在你可以开始编辑文件或继续输入需求来修改项目。`);
+                    updateAssistant(`项目骨架生成完成。\n\n${projectName} 项目已生成 ${generatedFileCount} 个文件。\n\n现在你可以开始编辑文件或继续输入需求来修改项目。`);
                     scheduleWorkspaceRefresh(200);
                 }
                 else if (event.type === 'error') {
-                    updateAssistant(`❌ 出错了：${event.message}`);
+                    updateAssistant(`出错了：${event.message}`);
                 }
             }
             catch (e) {
@@ -1594,7 +1721,7 @@ async function streamChat(prompt) {
         const label = toolName ?? '工具调用';
         toolCallElement.innerHTML = `
       <button type="button" class="tool-call-header">
-        <span class="tool-call-arrow">▸</span>
+        <span class="tool-call-arrow"><i class="ph ph-caret-right" aria-hidden="true"></i></span>
         <span class="tool-call-badge" style="background:${color}20;color:${color};border-color:${color}40">${label}</span>
         <span class="tool-call-title">执行结果</span>
       </button>
@@ -1603,12 +1730,12 @@ async function streamChat(prompt) {
         chatLog.replaceChild(toolCallElement, assistantMessage);
         currentMessageElement = toolCallElement;
         const header = toolCallElement.querySelector('.tool-call-header');
-        const arrow = toolCallElement.querySelector('.tool-call-arrow');
+        const arrow = toolCallElement.querySelector('.tool-call-arrow i');
         const body = toolCallElement.querySelector('.tool-call-body');
         header.addEventListener('click', () => {
             const expanded = toolCallElement.dataset.expanded === 'true';
             toolCallElement.dataset.expanded = expanded ? 'false' : 'true';
-            arrow.textContent = expanded ? '▸' : '▾';
+            arrow.className = expanded ? 'ph ph-caret-right' : 'ph ph-caret-down';
             body.style.display = expanded ? 'none' : 'block';
         });
         body.style.display = 'none';
@@ -1620,9 +1747,9 @@ async function streamChat(prompt) {
             body.innerHTML = renderMarkdown(text);
             body.style.display = 'block';
             currentMessageElement.dataset.expanded = 'true';
-            const arrow = currentMessageElement.querySelector('.tool-call-arrow');
+            const arrow = currentMessageElement.querySelector('.tool-call-arrow i');
             if (arrow)
-                arrow.textContent = '▾';
+                arrow.className = 'ph ph-caret-down';
         }
         else {
             currentMessageElement.innerHTML = renderMarkdown(text);
@@ -1687,9 +1814,7 @@ async function streamChat(prompt) {
                     renderStructuredSummary(finalResult);
                 }
                 else if (event.type === 'session') {
-                    currentSessionId = event.sessionId;
-                    const shortId = event.sessionId.replace('session-', '').slice(-6);
-                    sessionBadge.textContent = `会话 #${shortId}`;
+                    setCurrentSession(event.sessionId);
                 }
                 else if (event.type === 'task_status') {
                     const statusMap = {
@@ -1749,9 +1874,8 @@ async function createNewSession() {
         const data = await response.json();
         if (!data.sessionId)
             throw new Error('未返回会话 ID');
-        currentSessionId = data.sessionId;
+        setCurrentSession(data.sessionId);
         const shortId = data.sessionId.replace('session-', '').slice(-6);
-        sessionBadge.textContent = `会话 #${shortId}`;
         chatLog.innerHTML = '';
         hideSessionDropdown();
         showToast({ kind: 'info', title: '已创建新会话', message: `当前会话 #${shortId}` });
@@ -1887,14 +2011,18 @@ async function renderSessionDropdown() {
                 const archived = session.archived ?? false;
                 item.innerHTML = `
           <div class="session-item-header">
-            <span class="session-item-id">#${shortId}${archived ? ' 📦' : ''}</span>
-            <span class="session-item-time">${updatedAt}</span>
+            <span class="session-item-id">${archived ? '<i class="ph ph-archive" aria-hidden="true"></i>' : ''}<span data-role="session-id"></span></span>
+            <span class="session-item-time" data-role="session-time"></span>
           </div>
-          <div class="session-item-preview">${title}</div>
-          <div class="session-item-meta">${msgCount} 条消息 · ${taskCount} 个任务</div>
+          <div class="session-item-preview" data-role="session-title"></div>
+          <div class="session-item-meta" data-role="session-meta"></div>
           <div class="session-item-actions">
           </div>
         `;
+                item.querySelector('[data-role="session-id"]').textContent = `#${shortId}`;
+                item.querySelector('[data-role="session-time"]').textContent = updatedAt;
+                item.querySelector('[data-role="session-title"]').textContent = title;
+                item.querySelector('[data-role="session-meta"]').textContent = `${msgCount} 条消息 · ${taskCount} 个任务`;
                 const actionsEl = item.querySelector('.session-item-actions');
                 const renameBtn = document.createElement('button');
                 renameBtn.textContent = '重命名';
@@ -1923,14 +2051,14 @@ async function renderSessionDropdown() {
                         if (!switchResponse.ok)
                             throw new Error('切换会话失败');
                         const switched = await switchResponse.json();
-                        currentSessionId = switched.sessionId ?? session.sessionId;
-                        sessionBadge.textContent = `会话 #${currentSessionId.replace('session-', '').slice(-6)}`;
+                        setCurrentSession(switched.sessionId ?? session.sessionId);
                         chatLog.innerHTML = '';
                         (switched.messages ?? []).forEach((message) => {
                             if (message.role === 'user' || message.role === 'assistant' || message.role === 'tool') {
                                 appendMessage(message.role === 'user' ? 'user' : 'agent', String(message.content ?? ''));
                             }
                         });
+                        setWorkbenchView('chat');
                         hideSessionDropdown();
                     }
                     catch (error) {
@@ -1968,6 +2096,7 @@ chatForm.addEventListener('submit', async (event) => {
     const prompt = promptInput.value.trim();
     if (!prompt || agentStatus !== 'idle')
         return;
+    setWorkbenchView('chat');
     appendMessage('user', prompt);
     promptInput.value = '';
     setAgentStatus('running');
@@ -1998,6 +2127,16 @@ chatForm.addEventListener('submit', async (event) => {
         });
         setAgentStatus('idle');
     }
+});
+topRunBtn.addEventListener('click', () => {
+    if (agentStatus !== 'idle')
+        return;
+    if (!promptInput.value.trim()) {
+        setWorkbenchView('chat');
+        promptInput.focus();
+        return;
+    }
+    chatForm.requestSubmit();
 });
 retryLastTaskBtn.addEventListener('click', () => {
     if (!lastUserPrompt || agentStatus !== 'idle')
@@ -2140,14 +2279,17 @@ loadLayoutState();
 applyLayoutWidths();
 initResizers();
 loadExpandedFolders();
-loadWorkspace();
+renderInspectorPhase();
+setWorkbenchView(activeWorkbenchView);
+window.addEventListener('resize', applyLayoutWidths);
+void Promise.all([loadWorkspace(), loadCurrentSession()]);
 // 添加模板生成按钮到新建菜单
 const newItemMenuElement = newItemMenu;
 if (newItemMenuElement) {
     const scaffoldButton = document.createElement('button');
     scaffoldButton.type = 'button';
     scaffoldButton.setAttribute('role', 'menuitem');
-    scaffoldButton.textContent = '📦 生成项目模板';
+    scaffoldButton.innerHTML = '<i class="ph ph-package" aria-hidden="true"></i><span>生成项目模板</span>';
     scaffoldButton.style.borderTop = '1px solid #ccc';
     scaffoldButton.style.marginTop = '8px';
     scaffoldButton.style.paddingTop = '8px';
@@ -2169,5 +2311,5 @@ if (newItemMenuElement) {
     });
     newItemMenuElement.appendChild(scaffoldButton);
 }
-appendMessage('agent', 'MVP 已启动：选择"新建 > 📦 生成项目模板"来快速启动项目，或浏览文件树后输入需求开始。');
+appendMessage('agent', 'Harness Workbench 已就绪。可以浏览文件后输入需求，或从新建菜单生成项目模板。');
 //# sourceMappingURL=app.js.map

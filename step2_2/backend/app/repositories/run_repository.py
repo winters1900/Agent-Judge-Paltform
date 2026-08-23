@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.models.metric import MetricResult
+from app.models.report import EvaluationReport
 from app.models.run import EvaluationRun, EvaluationSampleResult
+from app.models.trace import EvaluationTrace, ToolCallLog
 from app.repositories.base import BaseRepository
 
 
@@ -35,8 +38,28 @@ class RunRepository(BaseRepository):
         return run
 
     def delete(self, run: EvaluationRun) -> None:
+        self.clear_results(run.id)
         self.session.delete(run)
         self.session.commit()
+
+    def clear_results(self, run_id: int) -> None:
+        """清理一次运行产生的全部派生数据，供安全重试和删除使用。"""
+        for model in (
+            EvaluationSampleResult,
+            MetricResult,
+            EvaluationTrace,
+            ToolCallLog,
+            EvaluationReport,
+        ):
+            self.session.execute(delete(model).where(model.run_id == run_id))
+        self.session.commit()
+
+    def list_report_paths(self, run_id: int) -> list[str]:
+        stmt = select(EvaluationReport.report_path).where(
+            EvaluationReport.run_id == run_id,
+            EvaluationReport.report_path.is_not(None),
+        )
+        return [path for path in self.session.scalars(stmt).all() if path]
 
     def create_sample_result(self, sample_result: EvaluationSampleResult) -> EvaluationSampleResult:
         self.session.add(sample_result)

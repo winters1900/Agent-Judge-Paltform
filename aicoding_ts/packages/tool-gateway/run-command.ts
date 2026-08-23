@@ -52,7 +52,31 @@ type ExecFileOpts = {
   cwd: string;
   maxBuffer: number;
   windowsHide: boolean;
+  detached: boolean;
+  env: Record<string, string | undefined>;
 };
+
+function commandEnvironment(): Record<string, string | undefined> {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/(?:api[_-]?key|token|secret|password|credential|private[_-]?key)/i.test(name)),
+  );
+}
+
+function terminateProcessTree(pid: number | undefined, childKill: () => void) {
+  if (!pid) {
+    childKill();
+    return;
+  }
+  if (process.platform === 'win32') {
+    execFile('taskkill.exe', ['/pid', String(pid), '/t', '/f'], { windowsHide: true }, () => undefined);
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    childKill();
+  }
+}
 
 export function executeCommand(
   command: string,
@@ -73,6 +97,8 @@ export function executeCommand(
     cwd,
     maxBuffer: 2 * 1024 * 1024,
     windowsHide: true,
+    detached: process.platform !== 'win32',
+    env: commandEnvironment(),
   };
 
   // Windows 上 npm/npx/yarn 等是 .cmd 包装器，execFile 不解析 PATHEXT 会报 ENOENT。
@@ -111,10 +137,10 @@ export function executeCommand(
             : {}),
         });
       },
-    ) as unknown as { kill: () => void };
+    ) as unknown as { pid?: number; kill: () => void };
 
     const timer = setTimeout(() => {
-      child.kill();
+      terminateProcessTree(child.pid, () => child.kill());
       finish({
         command,
         status: 'failed',

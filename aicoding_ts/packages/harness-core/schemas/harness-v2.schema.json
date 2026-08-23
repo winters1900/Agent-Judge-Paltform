@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-judge.local/schemas/harness-v2.schema.json",
+  "title": "Harness Platform V2 Protocol",
+  "$defs": {
+    "HarnessProfile": { "enum": ["native", "claude-code", "claude-sdk", "legacy"] },
+    "HarnessRunSpec": {
+      "type": "object",
+      "required": ["profile", "input"],
+      "properties": {
+        "profile": { "$ref": "#/$defs/HarnessProfile" },
+        "input": { "type": "object", "required": ["prompt"], "properties": { "prompt": { "type": "string", "minLength": 1 }, "selectedFile": { "type": ["string", "null"] } }, "additionalProperties": true },
+        "projectId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "model": { "type": "object", "additionalProperties": true },
+        "tools": { "type": "array", "items": { "type": "string" } },
+        "skills": { "type": "array", "items": { "type": "string" } },
+        "mcp": { "type": "array", "items": { "type": "object" } },
+        "workspace": { "type": "object", "additionalProperties": true },
+        "sandbox": { "type": "object", "additionalProperties": true },
+        "budget": { "type": "object", "additionalProperties": true },
+        "verification": { "type": "object", "additionalProperties": true },
+        "metadata": { "type": "object", "additionalProperties": true }
+      },
+      "additionalProperties": false
+    },
+    "HarnessEventV1": {
+      "type": "object",
+      "required": ["schemaVersion", "id", "sequence", "timestamp", "type", "projectId", "sessionId", "runId", "attemptId", "payload"],
+      "properties": {
+        "schemaVersion": { "const": "1.0" },
+        "id": { "type": "string", "format": "uuid" },
+        "sequence": { "type": "integer", "minimum": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "type": { "type": "string", "minLength": 1 },
+        "projectId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "runId": { "type": "string" },
+        "attemptId": { "type": "string" },
+        "turnId": { "type": "string" },
+        "stepId": { "type": "string" },
+        "agentId": { "type": "string" },
+        "toolCallId": { "type": "string" },
+        "traceId": { "type": "string" },
+        "parentEventId": { "type": "string" },
+        "payload": { "type": "object", "additionalProperties": true }
+      },
+      "additionalProperties": false
+    }
+  }
+}

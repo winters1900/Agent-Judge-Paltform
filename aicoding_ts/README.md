@@ -32,6 +32,9 @@ npm run dev
 
 访问 http://localhost:3000
 
+网页预览请使用根地址，不要把 `POST /api/v2/harness/runs` 当作页面入口。若浏览器直接访问该 API
+集合地址，服务会自动跳回工作台；JSON 客户端使用 `Accept: application/json` 时会得到 Run 列表。
+
 默认端口为 3000，可通过 `PORT` 环境变量修改。
 
 ## 界面操作
@@ -95,10 +98,17 @@ LLM_MODEL=gpt-4o
 ### DeepSeek
 
 ```dotenv
-LLM_API_KEY=sk-xxx
-LLM_MODEL=deepseek-chat
-LLM_BASE_URL=https://api.deepseek.com/v1
+LLM_PROVIDER=deepseek
+DEEPSEEK_API_KEY=sk-xxx
+LLM_MODEL=deepseek-v4-flash
+LLM_BASE_URL=https://api.deepseek.com
+LLM_THINKING=enabled
+LLM_REASONING_EFFORT=high
 ```
+
+`DEEPSEEK_API_KEY` 存放在本目录的 `.env`（即 `aicoding_ts/.env`）。该文件已被 Git 忽略。
+也可以继续使用通用变量 `LLM_API_KEY`；若只设置 `DEEPSEEK_API_KEY`，模型默认使用
+`deepseek-v4-flash`。
 
 ### 豆包（Doubao）
 
@@ -118,7 +128,10 @@ LLM_PROVIDER=doubao
 | `LLM_API_KEY` | 是 | API 密钥 |
 | `LLM_MODEL` | 是 | 模型名称 |
 | `LLM_BASE_URL` | 否 | API 地址，默认 `https://api.openai.com/v1` |
-| `LLM_PROVIDER` | 否 | Provider 标识，目前仅 `doubao` 有特殊行为 |
+| `LLM_PROVIDER` | 否 | Provider 标识；`deepseek` 自动使用官方端点和 V4 Flash 默认值 |
+| `DEEPSEEK_API_KEY` | DeepSeek 时是 | DeepSeek API 密钥；仅在 `LLM_API_KEY` 未设置时使用 |
+| `LLM_THINKING` | 否 | `enabled` / `disabled`；DeepSeek 默认 `enabled` |
+| `LLM_REASONING_EFFORT` | 否 | DeepSeek 支持 `high` / `max`，默认 `high` |
 | `LLM_TEMPERATURE` | 否 | 温度，默认 `0.7` |
 | `LLM_MAX_TOKENS` | 否 | 最大 token 数，默认 `4096` |
 | `LLM_TOP_P` | 否 | Top-p 采样，不填则不传给 API |
@@ -127,13 +140,15 @@ LLM_PROVIDER=doubao
 | `WORKSPACE_DIR` | 否 | 启动时默认加载的工作区目录 |
 | `PORT` | 否 | HTTP 服务端口，默认 `3000` |
 
-**向后兼容**：`DOUBAO_API_KEY` / `DOUBAO_MODEL` / `DOUBAO_BASE_URL` 变量在未设置 `LLM_*` 时仍然生效。
+**优先级**：`LLM_API_KEY` → `DEEPSEEK_API_KEY` → `DOUBAO_API_KEY`。豆包旧变量仍向后兼容。
 
 ### Mock 模式
 
 不配置任何 Key 时自动进入 Mock 模式，文件管理功能完全正常，AI 对话返回占位响应。
 
 `GET /api/meta` 可以查看当前 LLM 状态：
+
+填写 Key 后可先执行 `npm run check:model`，它调用 `/models` 校验鉴权和模型可用性，不会输出 Key。
 
 ```json
 { "llmEnabled": false, "provider": "mock" }
@@ -175,6 +190,9 @@ LLM_PROVIDER=doubao
 | `/api/session/switch` | POST | 切换到指定会话 |
 | `/api/workspace` | GET | 文件树 |
 | `/api/workspace/load` | POST | 切换工作区目录 |
+| `/api/v2/harness/runs` | GET | 获取最近 Harness Runs（浏览器访问自动回到工作台） |
+| `/api/v2/harness/runs` | POST | 创建 Harness V2 Run |
+| `/api/v2/harness/runs/:id` | GET | 获取 Run 终态、结果、usage 与 provenance |
 | `/api/fs/suggest` | GET | 路径前缀补全（返回子目录列表） |
 | `/api/file/:path` | GET | 读取文件（从磁盘按需读取） |
 | `/api/file` | PUT | 写入文件 |

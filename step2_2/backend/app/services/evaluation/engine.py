@@ -44,6 +44,7 @@ class EvaluationEngine:
                 run.status = "failed"
                 run.error_message = f"引擎异常: {exc}"
                 run.ended_at = _now()
+                self._set_task_status(session, run, "failed")
                 session.commit()
                 await self._publish(run, event="run_failed", message=str(exc))
         finally:
@@ -83,6 +84,7 @@ class EvaluationEngine:
         )
 
         run.status = "running"
+        task.status = "running"
         run.started_at = _now()
         run.progress = 0
         run.error_message = None
@@ -96,12 +98,14 @@ class EvaluationEngine:
             return
 
         all_outcomes: list[tuple[int, list[MetricOutcome]]] = []
+        failed_samples = 0
         total = len(samples)
         for index, sample in enumerate(samples):
             # 暂停 / 取消检查（读取最新状态）
             state = self._fresh_status(run_id)
             if state == "cancelled":
                 run.status = "cancelled"
+                task.status = "cancelled"
                 run.ended_at = _now()
                 run.summary = f"已取消：完成 {index}/{total}"
                 session.commit()
@@ -110,13 +114,16 @@ class EvaluationEngine:
             if state == "paused":
                 if await self._wait_while_paused(run_id):  # True = 被取消
                     run.status = "cancelled"
+                    task.status = "cancelled"
                     run.ended_at = _now()
                     session.commit()
                     await self._publish(run, event="run_cancelled", message="暂停中取消")
                     return
 
             run.current_sample_id = sample.id
-            outcomes = await self._evaluate_sample(session, run, sample, adapter, metric_defs, llm)
+            outcomes, sample_succeeded = await self._evaluate_sample(session, run, sample, adapter, metric_defs, llm)
+            if not sample_succeeded:
+                failed_samples += 1
             all_outcomes.append((sample.id, outcomes))
 
             run.progress = round((index + 1) / total * 100, 2)
@@ -129,8 +136,8 @@ class EvaluationEngine:
                 extra={"sample_id": sample.id, "scores": _scores_brief(outcomes)},
             )
 
-        self._finalize(session, run, all_outcomes)
-        await self._publish(run, event="run_completed", message=run.summary)
+        self._finalize(session, run, all_outcomes, failed_samples=failed_samples)
+        await self._publish(run, event="run_completed" if failed_samples == 0 else "run_failed", message=run.summary)
 
     # ── 单样本评测 ──
     async def _evaluate_sample(
@@ -141,7 +148,7 @@ class EvaluationEngine:
         adapter,
         metric_defs: list[MetricDefinition],
         llm: LlmClient,
-    ) -> list[MetricOutcome]:
+    ) -> tuple[list[MetricOutcome], bool]:
         started = _now()
         try:
             response = await adapter.invoke(sample.input_payload or {})
@@ -196,7 +203,7 @@ class EvaluationEngine:
             )
         )
         session.commit()
-        return outcomes
+        return outcomes, response.succeeded
 
     # ── 持久化辅助 ──
     def _persist_trace(self, session: Session, run_id: int, sample_id: int, response: AgentResponse) -> None:
@@ -244,7 +251,8 @@ class EvaluationEngine:
 
     # ── 聚合与收尾 ──
     def _finalize(
-        self, session: Session, run: EvaluationRun, all_outcomes: list[tuple[int, list[MetricOutcome]]]
+        self, session: Session, run: EvaluationRun, all_outcomes: list[tuple[int, list[MetricOutcome]]],
+        *, failed_samples: int = 0,
     ) -> None:
         per_metric: dict[str, list[float]] = {}
         per_dimension: dict[str, list[float]] = {}
@@ -258,13 +266,16 @@ class EvaluationEngine:
         metric_avg = {k: round(statistics.mean(v), 4) for k, v in per_metric.items() if v}
         dimension_avg = {k: round(statistics.mean(v), 4) for k, v in per_dimension.items() if v}
 
-        run.status = "completed"
+        run.status = "failed" if failed_samples else "completed"
+        self._set_task_status(session, run, "failed" if failed_samples else "succeeded")
         run.progress = 100
         run.ended_at = _now()
         run.summary = (
-            f"完成 {len(all_outcomes)} 个样本；"
+            f"完成 {len(all_outcomes)} 个样本"
+            f"（失败 {failed_samples} 个）；"
             f"指标均值: {metric_avg or '—'}"
         )
+        run.error_message = f"{failed_samples} 个样本调用失败" if failed_samples else None
         # 把聚合结果存到 sample_result 之外：复用 run.error_message? 不合适。
         # 直接写一条 run 级 MetricResult（sample_id 为空）保存聚合，便于对比分析读取。
         for code, avg in metric_avg.items():
@@ -284,9 +295,17 @@ class EvaluationEngine:
 
     def _fail(self, session: Session, run: EvaluationRun, message: str) -> None:
         run.status = "failed"
+        self._set_task_status(session, run, "failed")
         run.error_message = message
         run.ended_at = _now()
         session.commit()
+
+    def _set_task_status(self, session: Session, run: EvaluationRun, status: str) -> None:
+        from app.models.task import EvaluationTask
+
+        task = session.get(EvaluationTask, run.task_id)
+        if task is not None:
+            task.status = status
 
     # ── 状态轮询（暂停/取消）──
     def _fresh_status(self, run_id: int) -> str:

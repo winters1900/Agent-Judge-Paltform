@@ -14,6 +14,7 @@ type RegistryOptions = {
   workspaceRoot: string;
   projectId?: string;
   configPath?: string;
+  claudeProjectTrusted?: boolean;
 };
 
 const builtinSkillsRoot = join(process.cwd(), 'packages', 'skill-system', 'builtin-skills');
@@ -48,6 +49,7 @@ export function createSkillRegistry(options: RegistryOptions) {
   const configPath = options.configPath ?? join(process.cwd(), 'workspaces', projectId, 'skill-config.json');
   let skills = new Map<string, SkillDefinition>();
   let usages: SkillUsage[] = [];
+  let claudeProjectTrusted = options.claudeProjectTrusted ?? true;
 
   async function loadAll() {
     const config = await readConfig(configPath);
@@ -56,8 +58,10 @@ export function createSkillRegistry(options: RegistryOptions) {
     const roots = [
       { root: builtinSkillsRoot, source: 'builtin' as const },
       { root: join(workspaceRoot, '.aicoding', 'skills'), source: 'project' as const },
-      { root: join(workspaceRoot, '.claude', 'skills'), source: 'project' as const },
       { root: join(workspaceRoot, '.agents', 'skills'), source: 'project' as const },
+      ...(claudeProjectTrusted
+        ? [{ root: join(workspaceRoot, '.claude', 'skills'), source: 'project' as const }]
+        : []),
     ];
 
     const loaded = (await Promise.all(
@@ -181,6 +185,11 @@ export function createSkillRegistry(options: RegistryOptions) {
   return {
     setWorkspaceRoot(nextRoot: string) {
       workspaceRoot = resolve(nextRoot);
+    },
+    async setClaudeProjectTrusted(trusted: boolean) {
+      if (claudeProjectTrusted === trusted && skills.size > 0) return;
+      claudeProjectTrusted = trusted;
+      await loadAll();
     },
     loadAll,
     reload: loadAll,

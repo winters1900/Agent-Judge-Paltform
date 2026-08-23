@@ -11,6 +11,7 @@ import {
   Button,
   Card,
   Descriptions,
+  Dropdown,
   List,
   Progress,
   Space,
@@ -26,6 +27,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   cancelRun,
+  downloadReport,
   exportRunReport,
   getRun,
   getRunSummary,
@@ -402,7 +404,20 @@ export function RunDetailPage() {
             dataSource={reports}
             locale={{ emptyText: "暂无报告，可先点击「导出报告」" }}
             renderItem={(item) => (
-              <List.Item>
+              <List.Item
+                actions={[
+                  <Button
+                    key="download"
+                    type="link"
+                    icon={<DownloadOutlined />}
+                    onClick={() =>
+                      void downloadReport(item).catch((e: Error) => message.error(e.message))
+                    }
+                  >
+                    下载
+                  </Button>,
+                ]}
+              >
                 <List.Item.Meta
                   title={item.report_title}
                   description={`格式: ${item.report_format} · ${item.report_path || "无路径"}`}
@@ -424,6 +439,7 @@ export function RunDetailPage() {
       metricColumns,
       traceColumns,
       toolColumns,
+      message,
     ],
   );
 
@@ -458,7 +474,7 @@ export function RunDetailPage() {
           danger
           icon={<StopOutlined />}
           onClick={() => void runAction(() => cancelRun(id), "已取消")}
-          disabled={!run}
+          disabled={!run || !["queued", "running", "paused"].includes(run.status)}
         >
           取消
         </Button>
@@ -469,16 +485,22 @@ export function RunDetailPage() {
         >
           重试
         </Button>
-        <Button
-          icon={<DownloadOutlined />}
-          onClick={() =>
-            void runAction(async () => {
-              await exportRunReport(id, "pdf");
-            }, "已生成导出记录")
-          }
+        <Dropdown
+          menu={{
+            items: [
+              { key: "pdf", label: "PDF" },
+              { key: "csv", label: "CSV" },
+              { key: "json", label: "JSON" },
+            ],
+            onClick: ({ key }) =>
+              void runAction(async () => {
+                const report = await exportRunReport(id, key);
+                await downloadReport(report);
+              }, `${key.toUpperCase()} 报告已下载`),
+          }}
         >
-          导出报告
-        </Button>
+          <Button icon={<DownloadOutlined />}>导出报告</Button>
+        </Dropdown>
       </Space>
 
       {run && (

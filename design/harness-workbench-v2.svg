@@ -1,0 +1,102 @@
+<svg width="2520" height="1024" viewBox="0 0 2520 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#7C3AED"/><stop offset="1" stop-color="#22D3EE"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="14" stdDeviation="22" flood-color="#000" flood-opacity=".28"/></filter>
+    <style>
+      .ui{font-family:'Noto Sans SC','Segoe UI',sans-serif}.mono{font-family:'Cascadia Code',Consolas,monospace}
+      .t{fill:#E2E8F0}.m{fill:#94A3B8}.cyan{fill:#67E8F9}.violet{fill:#C4B5FD}.green{fill:#86EFAC}.amber{fill:#FDE68A}
+      .h1{font-size:18px;font-weight:700}.h2{font-size:14px;font-weight:600}.body{font-size:12px}.small{font-size:10px}
+      .panel{fill:#0F172A;stroke:#263248}.sub{fill:#111C32;stroke:#263248}.button{fill:#19243A;stroke:#334155}.line{stroke:#263248}
+    </style>
+  </defs>
+
+  <!-- Desktop workbench -->
+  <g class="ui" filter="url(#shadow)">
+    <rect width="1440" height="1024" rx="20" fill="#070B16"/>
+    <rect width="1440" height="72" rx="20" fill="#0C1426"/><rect y="52" width="1440" height="20" fill="#0C1426"/><path d="M0 72H1440" class="line"/>
+    <rect x="20" y="20" width="32" height="32" rx="9" fill="url(#brand)"/>
+    <text x="64" y="35" class="t h2">Harness Workbench</text><text x="64" y="51" class="m small">V2 · Agent Runtime</text>
+    <text x="310" y="42" class="t body">Agent-Judge-Platform</text>
+    <rect x="456" y="21" width="142" height="30" rx="8" class="button"/><text x="469" y="41" class="m small">codex/harness-v2</text>
+    <rect x="843" y="21" width="70" height="30" rx="8" fill="#082E29" stroke="#14532D"/><circle cx="857" cy="36" r="4" fill="#22C55E"/><text x="867" y="40" class="green small">Ready</text>
+    <rect x="923" y="21" width="245" height="30" rx="8" class="button"/><text x="936" y="41" class="m small">claude-code · DeepSeek V4 Flash</text>
+    <rect x="1178" y="18" width="126" height="36" rx="8" fill="#7C3AED"/><text x="1215" y="41" fill="white" class="body" font-weight="600">运行任务</text>
+    <rect x="1314" y="18" width="106" height="36" rx="8" class="button"/><text x="1346" y="41" class="m body">停止</text>
+
+    <!-- Rail -->
+    <rect y="72" width="72" height="952" fill="#091225"/><path d="M72 72V1024" class="line"/>
+    <rect x="10" y="92" width="52" height="54" rx="10" fill="#301C61"/><text x="22" y="125" class="violet small">工作台</text>
+    <text x="24" y="183" class="m small">文件</text><text x="24" y="235" class="m small">会话</text><text x="24" y="287" class="m small">技能</text><text x="24" y="339" class="m small">评测</text>
+    <path d="M14 372H58" class="line"/><text x="24" y="405" class="m small">配置</text><text x="24" y="457" class="m small">帮助</text>
+
+    <!-- Explorer -->
+    <rect x="72" y="72" width="240" height="952" fill="#0B1324"/><path d="M312 72V1024" class="line"/>
+    <text x="92" y="106" class="t h2">项目</text><text x="270" y="106" class="m body">···</text>
+    <rect x="88" y="122" width="208" height="34" rx="8" fill="#111C32" stroke="#263248"/><text x="101" y="144" class="m small">搜索文件  Ctrl P</text>
+    <text x="92" y="182" class="m small">AGENT-JUDGE-PLATFORM</text>
+    <text x="98" y="215" class="t body">⌄  aicoding_ts</text><text x="116" y="246" class="t body">⌄  apps</text><text x="136" y="277" class="t body">⌄  web</text>
+    <rect x="88" y="288" width="208" height="34" rx="7" fill="#18233A"/><text x="146" y="310" class="violet body">app.ts</text><circle cx="281" cy="305" r="4" fill="#FACC15"/>
+    <text x="146" y="344" class="t body">index.html</text><text x="146" y="378" class="t body">styles.css</text><text x="116" y="412" class="t body">⌄  runtime</text><text x="136" y="446" class="t body">events.ts</text><text x="136" y="480" class="t body">permissions.ts</text><text x="98" y="514" class="t body">›  tests</text>
+    <path d="M88 552H296" class="line"/><text x="92" y="584" class="m small">会话</text>
+    <rect x="88" y="598" width="208" height="52" rx="8" fill="#111C32" stroke="#334155"/><circle cx="103" cy="616" r="4" fill="#22C55E"/><text x="116" y="620" class="t small">响应式布局修复</text><text x="116" y="638" class="m small">claude-code · 2m</text>
+    <text x="100" y="682" class="m small">MCP 安全检查</text><text x="100" y="716" class="m small">评测 Attempt 隔离</text>
+
+    <!-- Editor center -->
+    <rect x="312" y="72" width="768" height="952" fill="#080F1E"/>
+    <rect x="312" y="72" width="768" height="44" fill="#0C1527"/><path d="M312 116H1080" class="line"/>
+    <rect x="326" y="80" width="106" height="36" fill="#121D33"/><text x="343" y="103" class="t small">app.ts</text><circle cx="417" cy="98" r="3" fill="#FACC15"/>
+    <text x="449" y="103" class="m small">Diff</text><text x="498" y="103" class="m small">Artifacts</text><text x="982" y="103" class="green small">已保存</text>
+    <rect x="312" y="116" width="44" height="662" fill="#091225"/><path d="M356 116V778" class="line"/>
+    <g class="mono small"><text x="329" y="151" class="m">156</text><text x="329" y="175" class="m">157</text><text x="329" y="199" class="m">158</text><text x="329" y="223" class="m">159</text><text x="329" y="247" class="m">160</text><text x="329" y="271" class="m">161</text><text x="329" y="295" class="m">162</text><text x="329" y="319" class="m">163</text><text x="329" y="343" class="m">164</text><text x="329" y="367" class="m">165</text><text x="329" y="391" class="m">166</text><text x="329" y="415" class="m">167</text><text x="329" y="439" class="m">168</text></g>
+    <g class="mono body"><text x="376" y="151" class="violet">function</text><text x="438" y="151" class="cyan">applyLayoutWidths</text><text x="572" y="151" class="t">() {</text>
+      <text x="392" y="175" class="m">const isCompact = window.innerWidth &lt; 1200;</text><text x="392" y="199" class="amber">if</text><text x="410" y="199" class="t"> (isCompact) {</text>
+      <rect x="376" y="211" width="656" height="25" rx="4" fill="#102B2D"/><text x="408" y="228" class="green">workspaceLayout.style.gridTemplateColumns = '';</text>
+      <text x="408" y="252" class="green">workspaceLayout.dataset.layout = 'compact';</text><text x="408" y="276" class="violet">return</text><text x="447" y="276" class="t">;</text><text x="392" y="300" class="t">}</text>
+      <text x="392" y="324" class="m">workspaceLayout.dataset.layout = 'desktop';</text><text x="392" y="348" class="t">workspaceLayout.style.gridTemplateColumns =</text><text x="408" y="372" class="cyan">`${layoutState.chat}% 2px ${layoutState.editor}% 2px ${layoutState.tree}%`</text><text x="376" y="396" class="t">}</text>
+      <text x="376" y="444" class="m">// Medium screens switch to workspace tabs instead of squeezing three panes.</text>
+    </g>
+    <rect x="376" y="492" width="656" height="112" rx="10" fill="#0D1729" stroke="#334155"/><text x="394" y="520" class="t h2">变更预览</text><rect x="394" y="536" width="72" height="26" rx="6" fill="#143A2F"/><text x="411" y="553" class="green small">+ 8 行</text><rect x="474" y="536" width="72" height="26" rx="6" fill="#3A1D2A"/><text x="491" y="553" fill="#FDA4AF" class="small">- 1 行</text><text x="394" y="584" class="m small">styles.css 与 app.ts 的断点行为现在保持一致</text>
+
+    <!-- Composer -->
+    <rect x="328" y="794" width="736" height="210" rx="12" fill="#0F192D" stroke="#334155"/>
+    <text x="348" y="824" class="m small">给 Agent 新指令，或在运行中追加 steering</text>
+    <text x="348" y="856" class="t body">修复中等宽度下编辑器被压缩的问题，并补充响应式测试。</text>
+    <rect x="348" y="883" width="100" height="30" rx="7" class="button"/><text x="363" y="903" class="m small">添加上下文</text>
+    <rect x="456" y="883" width="92" height="30" rx="7" class="button"/><text x="471" y="903" class="m small">权限：默认</text>
+    <rect x="912" y="880" width="132" height="36" rx="8" fill="#7C3AED"/><text x="944" y="903" fill="white" class="body" font-weight="600">发送任务</text>
+    <path d="M348 930H1044" class="line"/><text x="348" y="957" class="m small">Ctrl Enter 发送</text><text x="930" y="957" class="m small">预算 ¥1.20</text>
+
+    <!-- Run inspector -->
+    <rect x="1080" y="72" width="360" height="952" fill="#0D1628"/><path d="M1080 72V1024" class="line"/>
+    <text x="1104" y="108" class="t h2">Run Inspector</text><rect x="1315" y="88" width="101" height="28" rx="7" fill="#16223A"/><text x="1333" y="107" class="cyan small">Attempt 02</text>
+    <text x="1104" y="145" class="m small">RUNNING · 01:42 · ¥0.38</text>
+    <path d="M1104 164H1416" class="line"/>
+    <text x="1104" y="193" class="m small">执行计划</text>
+    <circle cx="1111" cy="221" r="6" fill="#22C55E"/><text x="1130" y="225" class="t body">定位布局冲突</text><text x="1371" y="225" class="green small">完成</text>
+    <path d="M1111 227V259" stroke="#334155"/><circle cx="1111" cy="265" r="6" fill="#22D3EE"/><text x="1130" y="269" class="t body">修复响应式策略</text><text x="1371" y="269" class="cyan small">进行中</text>
+    <path d="M1111 271V303" stroke="#334155"/><circle cx="1111" cy="309" r="6" fill="#334155"/><text x="1130" y="313" class="m body">运行回归测试</text>
+    <text x="1104" y="360" class="m small">最近事件</text>
+    <rect x="1104" y="376" width="312" height="74" rx="9" class="sub"/><text x="1120" y="399" class="violet small">TOOL · Edit</text><text x="1120" y="421" class="t small">aicoding_ts/apps/web/app.ts</text><text x="1120" y="439" class="m small">read-before-write · lock acquired</text>
+    <rect x="1104" y="460" width="312" height="74" rx="9" class="sub"/><text x="1120" y="483" class="cyan small">HOOK · PostToolUse</text><text x="1120" y="505" class="t small">responsive-layout-check</text><text x="1120" y="523" class="green small">通过 · 128 ms</text>
+    <rect x="1104" y="544" width="312" height="92" rx="9" fill="#201A32" stroke="#6D4AC2"/><text x="1120" y="568" class="violet small">CHECKPOINT</text><text x="1120" y="592" class="t small">编辑 app.ts 之前</text><text x="1120" y="614" class="m small">代码 / 对话可独立回退</text>
+    <text x="1104" y="682" class="m small">运行指标</text><text x="1104" y="716" class="t h1">18.4k</text><text x="1104" y="736" class="m small">Tokens</text><text x="1205" y="716" class="t h1">7</text><text x="1205" y="736" class="m small">Tool calls</text><text x="1290" y="716" class="t h1">0</text><text x="1290" y="736" class="m small">Approvals</text>
+    <path d="M1104 764H1416" class="line"/><rect x="1104" y="788" width="150" height="36" rx="8" class="button"/><text x="1134" y="811" class="m body">打开事件流</text><rect x="1264" y="788" width="152" height="36" rx="8" class="button"/><text x="1296" y="811" class="m body">创建检查点</text>
+    <rect x="1104" y="850" width="312" height="126" rx="10" fill="#0A1221" stroke="#263248"/><text x="1120" y="875" class="m small">PROVENANCE</text><text x="1120" y="899" class="t small">Profile  claude-code</text><text x="1120" y="921" class="t small">Model    deepseek-v4-flash</text><text x="1120" y="943" class="t small">Sandbox  local-partial</text><text x="1120" y="965" class="t small">Config    8cf2…a19b</text>
+  </g>
+
+  <!-- Tablet / medium behavior -->
+  <g class="ui" transform="translate(1540 0)" filter="url(#shadow)">
+    <rect width="956" height="792" rx="20" fill="#070B16"/><rect width="956" height="64" rx="20" fill="#0C1426"/><rect y="44" width="956" height="20" fill="#0C1426"/>
+    <rect x="18" y="16" width="30" height="30" rx="8" fill="url(#brand)"/><text x="60" y="35" class="t h2">Harness Workbench</text>
+    <rect x="676" y="15" width="112" height="34" rx="8" class="button"/><text x="694" y="37" class="m small">claude-code</text><rect x="798" y="15" width="140" height="34" rx="8" fill="#7C3AED"/><text x="834" y="37" fill="white" class="body">运行任务</text>
+    <rect y="64" width="64" height="728" fill="#091225"/><text x="18" y="108" class="violet small">工作台</text><text x="20" y="157" class="m small">文件</text><text x="20" y="206" class="m small">会话</text><text x="20" y="255" class="m small">设置</text>
+    <rect x="64" y="64" width="892" height="46" fill="#0D1628"/><rect x="80" y="72" width="92" height="30" rx="7" fill="#301C61"/><text x="106" y="92" class="violet small">对话</text><text x="210" y="92" class="m small">编辑器</text><text x="306" y="92" class="m small">文件</text><text x="390" y="92" class="m small">运行详情</text>
+    <rect x="80" y="126" width="860" height="492" rx="12" class="panel"/><text x="104" y="160" class="t h2">对话</text><text x="104" y="191" class="m small">中等宽度不再把三栏压缩到一起；核心工作区通过标签切换。</text>
+    <rect x="104" y="220" width="710" height="82" rx="10" fill="#17233A"/><text x="122" y="249" class="t body">修复编辑器与文件树重叠，并补充响应式测试。</text><text x="122" y="278" class="m small">用户 · 10:42</text>
+    <rect x="226" y="326" width="588" height="136" rx="10" fill="#121C31" stroke="#334155"/><text x="248" y="356" class="violet small">AGENT</text><text x="248" y="384" class="t body">已确认断点 CSS 与内联列宽发生冲突。</text><text x="248" y="410" class="t body">将紧凑模式改为工作区标签，并保留桌面拖拽布局。</text><text x="248" y="440" class="green small">Edit app.ts · 通过 Hook 验证</text>
+    <rect x="96" y="496" width="828" height="102" rx="10" fill="#0F192D" stroke="#334155"/><text x="116" y="529" class="m body">追加指令或 steering…</text><rect x="782" y="544" width="124" height="36" rx="8" fill="#7C3AED"/><text x="815" y="567" fill="white" class="body">发送任务</text>
+    <rect x="80" y="638" width="860" height="126" rx="12" fill="#0D1628" stroke="#263248"/><text x="104" y="670" class="t h2">运行状态</text><text x="104" y="701" class="cyan small">进行中 · 修复响应式策略</text><text x="104" y="730" class="m small">18.4k tokens · ¥0.38 · 7 tool calls</text><text x="808" y="701" class="violet small">展开详情</text>
+    <text x="0" y="842" fill="#0F172A" class="h1">中宽度方案 · 956 px</text><text x="0" y="872" fill="#475569" class="body">使用标签和底部状态卡，消除三栏挤压；文件树与 Run Inspector 作为可切换工作区。</text>
+    <rect x="0" y="906" width="956" height="76" rx="12" fill="#121B2E" stroke="#334155"/><text x="20" y="934" class="violet small">关键规则</text><text x="20" y="960" class="t body">&lt;1200px 清除 JS 内联列宽；隐藏拖拽条；保留单一主任务视图与稳定的 composer。</text>
+  </g>
+</svg>

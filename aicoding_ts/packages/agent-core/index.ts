@@ -159,6 +159,7 @@ export function createAgentCore(
     selectedFile: string | null,
     onEvent: (event: AgentEvent) => void,
     hooks: ConfirmHook | ExecutorHooks,
+    options: { signal?: AbortSignal; systemPromptAppend?: string } = {},
   ): Promise<TaskSummary> {
     if (!sessionStore) throw new Error('sessionStore is required for runTask');
 
@@ -176,7 +177,10 @@ export function createAgentCore(
 
     const systemMsg: SystemMessage = {
       role: 'system',
-      content: buildSystemPrompt(context, projectMemory, session.taskSummaries, skillsBlock),
+      content: [
+        buildSystemPrompt(context, projectMemory, session.taskSummaries, skillsBlock),
+        options.systemPromptAppend?.trim() ? `\n## Claude Code compatibility instructions\n${options.systemPromptAppend.trim()}` : '',
+      ].filter(Boolean).join('\n'),
     };
 
     const userMsg: UserMessage = { role: 'user', content: userPrompt };
@@ -188,7 +192,7 @@ export function createAgentCore(
 
     onEvent({ type: 'task_status', taskId, status: 'executing' });
 
-    const loopResult = await orchestrator.run(taskId, userPrompt, llmMessages, onEvent, hooks);
+    const loopResult = await orchestrator.run(taskId, userPrompt, llmMessages, onEvent, hooks, options);
 
     await sessionStore.appendMessages(sessionId, loopResult.messages);
 
@@ -214,7 +218,7 @@ export function createAgentCore(
       prompt: userPrompt,
       startedAt,
       completedAt: new Date().toISOString(),
-      status: 'completed',
+      status: loopResult.review.passed ? 'completed' : 'aborted',
       summary: memorySuggestion ? `${summaryText}\n\n${memorySuggestion}` : summaryText,
       toolsUsed: loopResult.toolsUsed,
       filesModified: loopResult.filesModified,
@@ -224,7 +228,12 @@ export function createAgentCore(
 
     await sessionStore.appendTaskSummary(sessionId, taskSummary);
 
-    onEvent({ type: 'task_status', taskId, status: 'done' });
+    onEvent({
+      type: 'task_status',
+      taskId,
+      status: loopResult.review.passed ? 'done' : 'error',
+      ...(!loopResult.review.passed ? { note: 'Review failed; task cannot be marked successful' } : {}),
+    });
     onEvent({ type: 'result', result: taskSummary, usage: loopResult.usage });
 
     return taskSummary;

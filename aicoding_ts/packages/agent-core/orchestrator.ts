@@ -143,8 +143,9 @@ export function createOrchestrator(toolGateway: ToolGateway, executor: Executor,
     messages: ChatMessage[],
     onEvent: (event: AgentEvent) => void,
     hooks?: ConfirmHook | ExecutorHooks,
+    signal?: AbortSignal,
   ) {
-    return executor.runReActLoop(llmClient, messages, onEvent, hooks, { maxIterations: 20 });
+    return executor.runReActLoop(llmClient, messages, onEvent, hooks, { maxIterations: 20, signal });
   }
 
   return {
@@ -154,7 +155,9 @@ export function createOrchestrator(toolGateway: ToolGateway, executor: Executor,
       messages: ChatMessage[],
       onEvent: (event: AgentEvent) => void,
       hooks?: ConfirmHook | ExecutorHooks,
+      options: { signal?: AbortSignal } = {},
     ): Promise<OrchestratorResult> {
+      options.signal?.throwIfAborted();
       const workspaceFiles = toFileList(await toolGateway.listWorkspace());
       const classification = classifyTask(originalPrompt, workspaceFiles);
       onEvent({
@@ -177,7 +180,7 @@ export function createOrchestrator(toolGateway: ToolGateway, executor: Executor,
         loopResult = await runCodeAgent([
           ...messages,
           { role: 'user', content: `Use this worker context:\n${context}\n\nTask: ${originalPrompt}` },
-        ], onEvent, hooks);
+        ], onEvent, hooks, options.signal);
       } else if (classification.type === 'compound' && classification.subTasks?.length) {
         let carriedContext = '';
         const combined: LoopResult = { messages: [], finalContent: '', toolsUsed: [], filesModified: [], fileChanges: [], skillsUsed: [], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } };
@@ -185,6 +188,7 @@ export function createOrchestrator(toolGateway: ToolGateway, executor: Executor,
         workerTaskCount = prefetch.workerTaskCount;
         serialDurationMs = prefetch.serialDurationMs;
         for (const subTask of classification.subTasks) {
+          options.signal?.throwIfAborted();
           subTask.status = 'running';
           const prompt = [
             prefetch.context ? `Use this worker context and avoid re-reading these files unless necessary:\n${prefetch.context}` : '',
@@ -192,7 +196,7 @@ export function createOrchestrator(toolGateway: ToolGateway, executor: Executor,
             `Original task: ${originalPrompt}`,
             carriedContext,
           ].filter(Boolean).join('\n\n');
-          const result = await runCodeAgent([...messages, { role: 'user', content: prompt }], onEvent, hooks);
+          const result = await runCodeAgent([...messages, { role: 'user', content: prompt }], onEvent, hooks, options.signal);
           subTask.status = 'done';
           subTask.result = result.finalContent;
           carriedContext = `Previous subtask result:\n${result.finalContent}`;
@@ -201,16 +205,24 @@ export function createOrchestrator(toolGateway: ToolGateway, executor: Executor,
           combined.filesModified.push(...result.filesModified);
           combined.fileChanges.push(...result.fileChanges);
           combined.skillsUsed.push(...(result.skillsUsed ?? []));
-          combined.usage.prompt_tokens += result.usage.prompt_tokens;
-          combined.usage.completion_tokens += result.usage.completion_tokens;
-          combined.usage.total_tokens += result.usage.total_tokens;
+          // 外部/旧版 Executor 可能尚未返回 usage。组合任务不能因为缺少
+          // 非核心的计量字段而中断，缺失时按 0 计入累计值。
+          const usage = result.usage ?? {
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+          };
+          combined.usage.prompt_tokens += usage.prompt_tokens;
+          combined.usage.completion_tokens += usage.completion_tokens;
+          combined.usage.total_tokens += usage.total_tokens;
           combined.finalContent = result.finalContent;
         }
         loopResult = combined;
       } else {
-        loopResult = await runCodeAgent(messages, onEvent, hooks);
+        loopResult = await runCodeAgent(messages, onEvent, hooks, options.signal);
       }
 
+      options.signal?.throwIfAborted();
       const review = await runReviewAgent({
         originalPrompt,
         diff: loopResult.fileChanges,

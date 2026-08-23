@@ -1,5 +1,7 @@
 from uuid import uuid4
+from pathlib import Path
 
+from app.core.config import settings
 from app.models.run import EvaluationRun, EvaluationSampleResult
 from app.repositories.run_repository import RunRepository
 from app.schemas.run import RunCreate, SampleResultCreate
@@ -70,6 +72,7 @@ class RunManager:
         run = self.run_repository.get_by_id(run_id)
         if run is None:
             return False
+        self._remove_generated_reports(run_id)
         self.run_repository.delete(run)
         return True
 
@@ -91,15 +94,23 @@ class RunManager:
         run = self.run_repository.get_by_id(run_id)
         if run is None or run.status not in {"failed", "cancelled", "completed"}:
             return None
+        # retry 复用 run_id，因此必须先移除上一轮的样本、指标、轨迹和报告；
+        # 否则详情页和对比分析会把同一批结果计算多次。
+        self._remove_generated_reports(run_id)
+        self.run_repository.clear_results(run_id)
         run.retry_count = (run.retry_count or 0) + 1
         run.status = "queued"
         run.progress = 0
+        run.current_sample_id = None
+        run.started_at = None
+        run.ended_at = None
+        run.summary = "已重新排队，等待执行"
         run.error_message = None
         return self.run_repository.update(run)
 
     def cancel_run(self, run_id: int) -> EvaluationRun | None:
         run = self.run_repository.get_by_id(run_id)
-        if run is None:
+        if run is None or run.status not in {"queued", "running", "paused"}:
             return None
         run.status = "cancelled"
         return self.run_repository.update(run)
@@ -120,3 +131,14 @@ class RunManager:
             ended_at=payload.ended_at,
         )
         return self.run_repository.create_sample_result(sample_result)
+
+    def _remove_generated_reports(self, run_id: int) -> None:
+        output_dir = Path(settings.report_output_dir).expanduser().resolve()
+        for raw_path in self.run_repository.list_report_paths(run_id):
+            path = Path(raw_path).expanduser().resolve()
+            if output_dir in path.parents and path.is_file():
+                try:
+                    path.unlink()
+                except OSError:
+                    # 文件可能正被下载；DB 记录仍需清理，孤立文件可由运维回收。
+                    pass

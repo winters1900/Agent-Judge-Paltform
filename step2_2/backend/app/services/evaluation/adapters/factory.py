@@ -4,12 +4,13 @@ from app.models.target import EvaluationTarget
 from app.services.evaluation.adapters.base import TargetAdapter
 from app.services.evaluation.adapters.cli_adapter import CliAdapter
 from app.services.evaluation.adapters.http_adapter import HttpJsonAdapter, HttpSseAdapter
+from app.services.evaluation.adapters.harness_v2_adapter import HarnessV2Adapter
 from app.services.evaluation.adapters.mock_adapter import MockAdapter
 from app.services.evaluation.adapters.openai_adapter import OpenAiAdapter
 
 
 def build_adapter(target: EvaluationTarget) -> TargetAdapter:
-    """按 target.adapter_type 构造适配器。未知类型回退 mock，保证流程不中断。"""
+    """按 target.adapter_type 构造适配器；配置错误必须显式失败。"""
     adapter_type = (target.adapter_type or "mock").lower()
     config = target.adapter_config or {}
     endpoint = target.endpoint
@@ -22,7 +23,9 @@ def build_adapter(target: EvaluationTarget) -> TargetAdapter:
         return HttpSseAdapter(endpoint=endpoint, config=config)
     if adapter_type in {"http_json", "rest", "json"}:
         return HttpJsonAdapter(endpoint=endpoint, config=config)
+    if adapter_type in {"harness_v2", "harness", "agent_harness"}:
+        return HarnessV2Adapter(endpoint=endpoint, config=config)
     if adapter_type in {"mock", "echo"}:
         return MockAdapter(endpoint=endpoint, config=config)
-    # 未知适配器类型：降级为 mock，避免整批评测因配置错误而失败
-    return MockAdapter(endpoint=endpoint, config={**config, "_fallback_from": adapter_type})
+    # 静默回退 mock 会把接入配置错误伪装成成功评测，必须立即报错。
+    raise ValueError(f"不支持的适配器类型: {adapter_type}")

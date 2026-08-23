@@ -5,7 +5,7 @@ from app.core.database import get_db
 from app.repositories.run_repository import RunRepository
 from app.schemas.common import PageResponse
 from app.schemas.run import EvaluationRunResponse, RunCancelResponse, RunCreate, RunSummaryResponse, SampleResultCreate, SampleResultResponse
-from app.services.evaluation.runner import launch_run
+from app.services.evaluation.runner import is_running, launch_run
 from app.services.pagination_service import paginate
 from app.services.run_service.run_manager import RunManager
 
@@ -62,7 +62,7 @@ async def start_run(run_id: int, manager: RunManager = Depends(get_run_manager))
     run = manager.get_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found")
-    if run.status not in {"queued", "failed", "cancelled"}:
+    if run.status != "queued":
         raise HTTPException(status_code=400, detail=f"运行当前状态 {run.status}，无法启动")
     if not launch_run(run_id):
         raise HTTPException(status_code=409, detail="该运行正在执行中")
@@ -87,10 +87,13 @@ def resume_run(run_id: int, manager: RunManager = Depends(get_run_manager)):
 
 @router.post("/{run_id}/retry", response_model=RunCancelResponse)
 async def retry_run(run_id: int, manager: RunManager = Depends(get_run_manager)):
+    if is_running(run_id):
+        raise HTTPException(status_code=409, detail="运行仍在收尾，请稍后重试")
     run = manager.retry_run(run_id)
     if run is None:
         raise HTTPException(status_code=400, detail="Run cannot be retried")
-    launch_run(run_id)
+    if not launch_run(run_id):
+        raise HTTPException(status_code=409, detail="该运行正在执行中")
     return RunCancelResponse(run_id=run.id, status="running", message="retried")
 
 
@@ -98,7 +101,7 @@ async def retry_run(run_id: int, manager: RunManager = Depends(get_run_manager))
 def cancel_run(run_id: int, manager: RunManager = Depends(get_run_manager)):
     run = manager.cancel_run(run_id)
     if run is None:
-        raise HTTPException(status_code=404, detail="Run not found")
+        raise HTTPException(status_code=400, detail="Run cannot be cancelled")
     return RunCancelResponse(run_id=run.id, status=run.status, message="cancelled")
 
 

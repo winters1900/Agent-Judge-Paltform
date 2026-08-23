@@ -83,6 +83,11 @@ test('prefetches referenced files before running compound subtasks', async () =>
   assert.equal(result.trace.classifiedAs, 'compound');
   assert.equal(result.trace.workerTaskCount, 3);
   assert.equal(result.trace.subTaskCount, 3);
+  assert.deepEqual(result.usage, {
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    total_tokens: 0,
+  });
   assert.equal(seenMessages.length, 3);
   assert.match(JSON.stringify(seenMessages[0]), /WORKER read_file/);
   assert.match(JSON.stringify(seenMessages[0]), /content:packages\/agent-core\/orchestrator\.ts/);

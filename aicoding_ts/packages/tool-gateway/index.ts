@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import type { TreeNode, WorkspaceFile } from '../workspace-manager/index.ts';
 import type { ToolInfo } from '../shared/types.ts';
+import { assertNoSymlinkEscape, resolveContainedPath } from '../security/path-policy.ts';
 import { createMcpServer, type McpServer } from '../mcp-server/index.ts';
 import { validateCommand } from './command-safety.ts';
 import { createCommandWhitelistStore } from './command-whitelist-store.ts';
@@ -53,23 +54,16 @@ function buildToolDefinitions(
   runCommandSafe: (command: string, ctx?: RunCommandContext) => Promise<RunCommandResult>,
   readLintsFn: (path?: string) => Promise<unknown>,
   diffFileFn: (path: string, snapshotId?: string) => Promise<unknown>,
+  readFileFn: (path: string) => Promise<unknown>,
+  writeFileFn: (path: string, content: string) => Promise<unknown>,
+  patchFileFn: (path: string, patch: string) => Promise<unknown>,
 ) {
   return [
     {
       name: 'read_file',
       description: '读取工作区中的文件内容',
       inputSchema: buildInputSchema({ path: { type: 'string', minLength: 1 } }, ['path']),
-      handler: async ({ path }: Record<string, unknown>) => {
-        const rootDir = workspaceManager.getRootDir();
-        const absPath = resolve(join(rootDir, String(path ?? '')));
-        if (!absPath.startsWith(resolve(rootDir))) return null;
-        try {
-          const content = await readFile(absPath, 'utf8');
-          return { path, content };
-        } catch {
-          return null;
-        }
-      },
+      handler: ({ path }: Record<string, unknown>) => readFileFn(String(path ?? '')),
     },
     {
       name: 'write_file',
@@ -81,7 +75,7 @@ function buildToolDefinitions(
         },
         ['path', 'content'],
       ),
-      handler: ({ path, content }: Record<string, unknown>) => workspaceManager.updateFile(String(path ?? ''), String(content ?? '')),
+      handler: ({ path, content }: Record<string, unknown>) => writeFileFn(String(path ?? ''), String(content ?? '')),
     },
     {
       name: 'patch_file',
@@ -94,7 +88,7 @@ function buildToolDefinitions(
         },
         ['path', 'patch'],
       ),
-      handler: ({ path, patch }: Record<string, unknown>) => workspaceManager.patchFile(String(path ?? ''), String(patch ?? '')),
+      handler: ({ path, patch }: Record<string, unknown>) => patchFileFn(String(path ?? ''), String(patch ?? '')),
     },
     {
       name: 'search_in_workspace',
@@ -266,6 +260,50 @@ function buildPromptDefinitions() {
 export function createToolGateway(workspaceManager: WorkspaceManager) {
   const whitelistStore = createCommandWhitelistStore(workspaceManager.projectDir);
   const cwd = () => workspaceManager.getRootDir();
+  const readVersions = new Map<string, string>();
+  const contentHash = (content: string) => createHash('sha256').update(content).digest('hex');
+
+  async function readWorkspaceFile(path: string) {
+    try {
+      const rootDir = workspaceManager.getRootDir();
+      const absPath = resolveContainedPath(rootDir, String(path));
+      await assertNoSymlinkEscape(rootDir, absPath);
+      const content = await readFile(absPath, 'utf8');
+      readVersions.set(absPath, contentHash(content));
+      return { path, content };
+    } catch {
+      return null;
+    }
+  }
+
+  async function assertFreshRead(path: string) {
+    if (!workspaceManager.findFile(path)) return;
+    const rootDir = workspaceManager.getRootDir();
+    const absPath = resolveContainedPath(rootDir, path);
+    await assertNoSymlinkEscape(rootDir, absPath);
+    const expected = readVersions.get(absPath);
+    if (!expected) throw new Error(`read-before-write required: ${path}`);
+    const current = await readFile(absPath, 'utf8');
+    if (contentHash(current) !== expected) throw new Error(`File changed after read; refusing to overwrite: ${path}`);
+  }
+
+  async function writeWorkspaceFile(path: string, content: string) {
+    await assertFreshRead(path);
+    const result = await workspaceManager.updateFile(path, content);
+    const absolute = resolveContainedPath(workspaceManager.getRootDir(), path);
+    readVersions.set(absolute, contentHash(content));
+    return result;
+  }
+
+  async function patchWorkspaceFile(path: string, patch: string) {
+    await assertFreshRead(path);
+    const result = await workspaceManager.patchFile(path, patch) as { ok?: boolean; file?: { content?: string } };
+    if (result.ok && typeof result.file?.content === 'string') {
+      const absolute = resolveContainedPath(workspaceManager.getRootDir(), path);
+      readVersions.set(absolute, contentHash(result.file.content));
+    }
+    return result;
+  }
 
   async function runCommandSafe(
     command: string,
@@ -345,7 +383,7 @@ export function createToolGateway(workspaceManager: WorkspaceManager) {
     });
 
   const mcpServer: McpServer = createMcpServer({
-    tools: buildToolDefinitions(workspaceManager, runCommandSafe, readLintsFn, diffFileFn),
+    tools: buildToolDefinitions(workspaceManager, runCommandSafe, readLintsFn, diffFileFn, readWorkspaceFile, writeWorkspaceFile, patchWorkspaceFile),
     resources: buildResourceDefinitions(workspaceManager),
     prompts: buildPromptDefinitions(),
   });
@@ -442,29 +480,15 @@ export function createToolGateway(workspaceManager: WorkspaceManager) {
   }
 
   return {
-    readFile: wrapWithStats('read_file', '读取工作区中的文件内容', async (path: string) => {
-      const rootDir = workspaceManager.getRootDir();
-      const absPath = resolve(join(rootDir, String(path)));
-      if (!absPath.startsWith(resolve(rootDir))) return null;
-      try {
-        const content = await readFile(absPath, 'utf8');
-        return { path, content };
-      } catch {
-        return null;
-      }
-    }),
-    writeFile: wrapWithStats('write_file', '写入工作区中的文件内容', (path: string, content: string) => {
-      return workspaceManager.updateFile(path, content);
-    }),
+    readFile: wrapWithStats('read_file', '读取工作区中的文件内容', readWorkspaceFile),
+    writeFile: wrapWithStats('write_file', '写入工作区中的文件内容', writeWorkspaceFile),
     listWorkspace: wrapWithStats('list_workspace', '列出当前工作区文件树', () => {
       return workspaceManager.listFiles();
     }),
     searchInWorkspace: wrapWithStats('search_in_workspace', '在工作区中搜索文本或代码片段', (query: string, path?: string) => {
       return workspaceManager.searchInWorkspace(query, path);
     }),
-    patchFile: wrapWithStats('patch_file', '根据局部补丁修改工作区中的文件', (path: string, patch: string) => {
-      return workspaceManager.patchFile(path, patch);
-    }),
+    patchFile: wrapWithStats('patch_file', '根据局部补丁修改工作区中的文件', patchWorkspaceFile),
     listVersions: wrapWithStats('list_versions', '列出当前工作区的版本快照', () => {
       return workspaceManager.listVersions();
     }),

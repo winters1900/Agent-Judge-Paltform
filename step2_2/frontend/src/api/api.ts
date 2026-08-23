@@ -419,6 +419,27 @@ export async function exportRunReport(
   return data;
 }
 
+/** 下载已生成的报告文件。 */
+export async function downloadReport(report: Report): Promise<void> {
+  const response = await http.get<Blob>(`/evaluation-reports/${report.id}/download`, {
+    responseType: "blob",
+  });
+  const disposition = String(response.headers["content-disposition"] ?? "");
+  const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const plainName = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+  const filename = encodedName
+    ? decodeURIComponent(encodedName)
+    : plainName ?? `run_${report.run_id}_report.${report.report_format}`;
+  const url = URL.createObjectURL(response.data);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
 export async function compareAnalysis(
   body: {
     task_ids: number[];

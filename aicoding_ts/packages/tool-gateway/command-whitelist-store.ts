@@ -11,23 +11,9 @@ type WhitelistFile = {
 
 const DEFAULT_ENTRIES: WhitelistEntry[] = [
   {
-    id: 'default-npm-test',
-    pattern: 'npm test',
-    matchType: 'prefix',
-    label: 'npm test（内置）',
-    addedAt: '1970-01-01T00:00:00.000Z',
-  },
-  {
-    id: 'default-npm-run',
-    pattern: 'npm run',
-    matchType: 'prefix',
-    label: 'npm run *（内置）',
-    addedAt: '1970-01-01T00:00:00.000Z',
-  },
-  {
     id: 'default-git-status',
     pattern: 'git status',
-    matchType: 'prefix',
+    matchType: 'exact',
     label: 'git status（内置）',
     addedAt: '1970-01-01T00:00:00.000Z',
   },
@@ -45,7 +31,10 @@ export function createCommandWhitelistStore(projectDir: string) {
       const raw = await readFile(filePath, 'utf8');
       const parsed = JSON.parse(raw) as WhitelistFile;
       if (!Array.isArray(parsed.entries)) return [...DEFAULT_ENTRIES];
-      return parsed.entries;
+      const migrated = parsed.entries.filter((entry) => entry.id !== 'default-npm-test' && entry.id !== 'default-npm-run');
+      return migrated.map((entry) => entry.id === 'default-git-status'
+        ? { ...entry, pattern: 'git status', matchType: 'exact' as const, label: 'git status（内置）' }
+        : entry);
     } catch {
       return [...DEFAULT_ENTRIES];
     }
@@ -84,9 +73,9 @@ export function createCommandWhitelistStore(projectDir: string) {
     },
     async addFromCommand(command: string, matchType?: WhitelistEntry['matchType']) {
       const suggestion = suggestWhitelistPattern(command);
-      const resolvedType = matchType ?? suggestion.matchType;
+      const resolvedType = matchType ?? 'exact';
       return this.add({
-        pattern: resolvedType === 'exact' ? command.trim() : suggestion.pattern,
+        pattern: resolvedType === 'exact' ? command.trim().replace(/\s+/g, ' ') : suggestion.pattern,
         matchType: resolvedType,
         label: suggestion.label,
       });

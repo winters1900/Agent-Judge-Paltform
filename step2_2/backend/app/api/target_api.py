@@ -36,8 +36,8 @@ async def test_target(payload: TargetTestRequest):
         endpoint=payload.endpoint, adapter_type=payload.adapter_type,
         adapter_config=payload.adapter_config or {},
     )
-    adapter = build_adapter(transient)
     try:
+        adapter = build_adapter(transient)
         resp = await adapter.invoke({"prompt": payload.prompt})
     except Exception as exc:  # noqa: BLE001
         return TargetTestResponse(succeeded=False, error=f"调用异常: {exc}")

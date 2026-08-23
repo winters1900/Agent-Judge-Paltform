@@ -1,6 +1,13 @@
 import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { DEFAULT_PROJECT_ID, type VersionSnapshot } from '../shared/index.ts';
+import {
+  assertNoSymlinkEscape,
+  assertSafePathSegment,
+  assertSafeWorkspaceRoot,
+  normalizeRelativePath,
+  resolveContainedPath,
+} from '../security/path-policy.ts';
 import {
   applyAtLineAnchor,
   applyFuzzyReplacement,
@@ -50,7 +57,7 @@ function createDefaultTree(): TreeNode[] {
 }
 
 function normalizePath(path: string) {
-  return path.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
+  return normalizeRelativePath(path, { allowEmpty: true });
 }
 
 function createNodeId(type: 'file' | 'folder', path: string) {
@@ -215,7 +222,7 @@ function renameNode(nodes: TreeNode[], segments: string[], nextName: string): Tr
 
 export function createWorkspaceManager(options: { projectId?: string; rootDir?: string; initialTree?: TreeNode[] } = {}) {
   const projectId = options.projectId ?? DEFAULT_PROJECT_ID;
-  const rootDir = options.rootDir ?? `${process.cwd()}/workspaces/${projectId}/workspace`;
+  const rootDir = assertSafeWorkspaceRoot(options.rootDir ?? `${process.cwd()}/workspaces/${projectId}/workspace`);
 
   function createVersionPaths(nextRootDir: string) {
     const projectDir = dirname(nextRootDir);
@@ -227,7 +234,8 @@ export function createWorkspaceManager(options: { projectId?: string; rootDir?: 
   }
 
   function resolveWorkspacePath(...parts: string[]) {
-    return [state.rootDir, ...parts.filter(Boolean)].join('/').replace(/\/+/g, '/');
+    const normalized = normalizeRelativePath(parts.filter(Boolean).join('/'));
+    return resolveContainedPath(state.rootDir, normalized);
   }
   const state: WorkspaceManagerState = {
     tree: options.initialTree ?? createDefaultTree(),
@@ -251,7 +259,8 @@ export function createWorkspaceManager(options: { projectId?: string; rootDir?: 
 
   async function ensureDirectoryNode(dirPath: string) {
     const normalized = normalizePath(dirPath);
-    const absolute = `${state.rootDir}/${normalized}`;
+    const absolute = resolveWorkspacePath(normalized);
+    await assertNoSymlinkEscape(state.rootDir, absolute);
     await mkdir(absolute, { recursive: true });
   }
 
@@ -371,11 +380,19 @@ export function createWorkspaceManager(options: { projectId?: string; rootDir?: 
   }
 
   async function patchFile(path: string, patch: string): Promise<PatchFileResult> {
+    await ensureWorkspaceDir();
     const normalized = normalizePath(path);
     const file = findFile(normalized);
     if (!file) return { ok: false, action: 'patch_failed', error: `File not found: ${normalized}` };
 
-    const before = String(file.content ?? '');
+    const filePath = resolveWorkspacePath(normalized);
+    await assertNoSymlinkEscape(state.rootDir, filePath);
+    let before: string;
+    try {
+      before = await readFile(filePath, 'utf8');
+    } catch {
+      return { ok: false, action: 'patch_failed', error: `File not found: ${normalized}` };
+    }
     const beforeLines = splitLines(before).length;
     const patchText = stripCodeFence(String(patch ?? '').trim());
     if (!patchText) return { ok: false, action: 'patch_failed', error: 'Patch content is empty' };
@@ -500,9 +517,8 @@ export function createWorkspaceManager(options: { projectId?: string; rootDir?: 
     }
 
     state.tree = upsertNode(state.tree, normalized.split('/').filter(Boolean), after);
-    const filePath = `${state.rootDir}/${normalized}`;
-    const dirPath = filePath.slice(0, filePath.lastIndexOf('/'));
-    if (dirPath) await mkdir(dirPath, { recursive: true });
+    const dirPath = dirname(filePath);
+    await mkdir(dirPath, { recursive: true });
     await writeFile(filePath, after, 'utf8');
 
     return {
@@ -522,8 +538,9 @@ export function createWorkspaceManager(options: { projectId?: string; rootDir?: 
     state.tree = upsertNode(state.tree, segments, content);
 
     const filePath = resolveWorkspacePath(normalized);
-    const dir = filePath.slice(0, filePath.lastIndexOf('/'));
-    if (dir) await mkdir(dir, { recursive: true });
+    await assertNoSymlinkEscape(state.rootDir, filePath);
+    const dir = dirname(filePath);
+    await mkdir(dir, { recursive: true });
     await writeFile(filePath, content, 'utf8');
 
     return {
@@ -557,17 +574,20 @@ export function createWorkspaceManager(options: { projectId?: string; rootDir?: 
   async function renameItem(path: string, nextName: string) {
     await ensureWorkspaceDir();
     const normalized = normalizePath(path);
+    const safeNextName = assertSafePathSegment(nextName);
     const segments = normalized.split('/').filter(Boolean);
     const parentPath = segments.slice(0, -1).join('/');
     const oldAbsolute = resolveWorkspacePath(normalized);
-    const nextPath = parentPath ? `${parentPath}/${nextName}` : nextName;
-    const nextAbsolute = `${state.rootDir}/${nextPath}`;
+    const nextPath = parentPath ? `${parentPath}/${safeNextName}` : safeNextName;
+    const nextAbsolute = resolveWorkspacePath(nextPath);
+    await assertNoSymlinkEscape(state.rootDir, oldAbsolute);
+    await assertNoSymlinkEscape(state.rootDir, nextAbsolute);
 
-    const nextDir = nextAbsolute.slice(0, nextAbsolute.lastIndexOf('/'));
-    if (nextDir) await mkdir(nextDir, { recursive: true });
+    const nextDir = dirname(nextAbsolute);
+    await mkdir(nextDir, { recursive: true });
     await rename(oldAbsolute, nextAbsolute);
 
-    state.tree = renameNode(state.tree, segments, nextName);
+    state.tree = renameNode(state.tree, segments, safeNextName);
 
     return {
       ok: true,
@@ -583,6 +603,7 @@ export function createWorkspaceManager(options: { projectId?: string; rootDir?: 
     const normalized = normalizePath(path);
     const segments = normalized.split('/').filter(Boolean);
     const absolute = resolveWorkspacePath(normalized);
+    await assertNoSymlinkEscape(state.rootDir, absolute);
     const stats = await stat(absolute);
 
     if (stats.isDirectory()) {
@@ -647,7 +668,7 @@ export function createWorkspaceManager(options: { projectId?: string; rootDir?: 
   }
 
   async function switchRoot(newRootDir: string): Promise<TreeNode[]> {
-    const resolved = resolve(newRootDir);
+    const resolved = assertSafeWorkspaceRoot(newRootDir);
     const info = await stat(resolved);
     if (!info.isDirectory()) throw new Error(`不是目录：${resolved}`);
     state.rootDir = resolved;
@@ -692,12 +713,14 @@ export function createWorkspaceManager(options: { projectId?: string; rootDir?: 
 
   async function restoreSnapshot(snapshotId: string) {
     await ensureProjectLayout();
+    if (!/^v\d+$/.test(snapshotId)) throw new Error(`Invalid snapshot id: ${snapshotId}`);
 
     const versions = await readVersions();
     const snapshot = versions.find((item) => item.id === snapshotId);
     if (!snapshot) throw new Error(`Snapshot not found: ${snapshotId}`);
 
-    const snapshotDir = resolve(state.projectDir, snapshot.snapshotPath);
+    const snapshotDir = resolveContainedPath(state.snapshotsDir, snapshotId);
+    await assertNoSymlinkEscape(state.snapshotsDir, snapshotDir);
     await stat(snapshotDir);
     let warning: string | undefined;
     try {

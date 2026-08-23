@@ -55,7 +55,10 @@ def update_task(
     payload: EvaluationTaskUpdate,
     manager: TaskManager = Depends(get_task_manager),
 ):
-    task = manager.update_task(task_id, payload)
+    try:
+        task = manager.update_task(task_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
     return task
@@ -63,7 +66,11 @@ def update_task(
 
 @router.delete("/{task_id}")
 def delete_task(task_id: int, manager: TaskManager = Depends(get_task_manager)):
-    if not manager.delete_task(task_id):
+    try:
+        deleted = manager.delete_task(task_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not deleted:
         raise HTTPException(status_code=404, detail="Task not found")
     return {"message": "deleted"}
 
@@ -78,6 +85,12 @@ async def run_task(
     task = manager.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
+    if task.status == "archived":
+        raise HTTPException(status_code=409, detail="已归档任务不可执行")
+    active_runs = run_manager.list_runs(task_id=task_id)
+    if any(run.status in {"queued", "running", "paused"} for run in active_runs):
+        raise HTTPException(status_code=409, detail="该任务已有运行中的评测")
     run = run_manager.start_run(task_id=task_id)
+    manager.mark_pending(task_id)
     launch_run(run.id)
     return run

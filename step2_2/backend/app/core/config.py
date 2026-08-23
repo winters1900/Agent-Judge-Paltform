@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,7 +19,7 @@ class Settings(BaseSettings):
 
     # ── LLM 接入（OpenAI 兼容）：被测 Agent 调用 + LLM-as-a-Judge 共用 ──
     llm_base_url: str = "https://api.openai.com/v1"
-    llm_api_key: str = ""
+    llm_api_key: str = Field(default="", validation_alias=AliasChoices("LLM_API_KEY", "DEEPSEEK_API_KEY"))
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.0
     llm_max_tokens: int = 1024
@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     # ── 评测执行 ──
     eval_concurrency: int = 1
     eval_seed_defaults: bool = True
+    report_output_dir: str = "./data/reports"
 
 
 @lru_cache

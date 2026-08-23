@@ -6,14 +6,18 @@
   "scripts": {
     "dev": "node --experimental-strip-types server.ts",
     "start": "node --experimental-strip-types server.ts",
+    "check:model": "node --experimental-strip-types scripts/check-model.ts",
     "build:web": "tsc -p apps/web/tsconfig.build.json",
     "dev:web": "tsc -w -p apps/web/tsconfig.build.json",
     "lint": "tsc -p tsconfig.json --noEmit && tsc -p apps/web/tsconfig.build.json --noEmit",
-    "test": "node --experimental-strip-types --test packages/agent-core/*.test.ts",
+    "test": "node --experimental-strip-types --test packages/**/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {
     "@types/node": "^25.6.0",
     "typescript": "^6.0.3"
+  },
+  "dependencies": {
+    "@phosphor-icons/web": "2.1.2"
   }
 }

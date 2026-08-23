@@ -13,11 +13,16 @@ from app.services.evaluation.types import AgentResponse, ToolCall, TraceStep
 # 响应映射默认值：尽量兼容常见 agent 的字段命名（含 aicoding_ts 的 chunk/tool/result）
 _DEFAULT_SSE_MAPPING: dict[str, Any] = {
     "event_type_path": "type",
-    "text": {"on_event": "chunk", "paths": ["chunk", "content", "delta", "text"]},
-    "tool_call": {"on_event": "tool", "name_paths": ["tool", "name"],
-                  "input_paths": ["input", "args", "summary"], "output_paths": ["output", "result", "detail"]},
-    "final": {"on_event": ["result", "final"], "paths": ["result", "output", "text"]},
-    "error": {"on_event": "error", "paths": ["message", "error"]},
+    "text": {"on_event": ["chunk", "model.output.delta"],
+             "paths": ["chunk", "content", "delta", "text", "payload.text", "payload.legacyEvent.chunk"]},
+    "tool_call": {"on_event": ["tool", "tool.completed"],
+                  "name_paths": ["tool", "name", "payload.tool", "payload.legacyEvent.tool"],
+                  "input_paths": ["input", "args", "summary", "payload.input", "payload.legacyEvent.summary"],
+                  "output_paths": ["output", "result", "detail", "payload.output", "payload.legacyEvent.detail"]},
+    "final": {"on_event": ["result", "final", "run.output", "run.completed"],
+              "paths": ["result", "output", "text", "payload.result", "payload.legacyEvent.result"]},
+    "error": {"on_event": ["error", "run.error", "run.failed"],
+              "paths": ["message", "error", "payload.reason", "payload.legacyEvent.message"]},
     "tokens": {"prompt_path": "usage.prompt_tokens", "completion_path": "usage.completion_tokens",
                "total_path": "usage.total_tokens"},
 }
@@ -103,7 +108,7 @@ class HttpSseAdapter(_BaseHttpAdapter):
 
     async def invoke(self, input_payload: dict[str, Any]) -> AgentResponse:
         started = time.perf_counter()
-        response = AgentResponse()
+        response = AgentResponse(succeeded=False)
         if not self.endpoint:
             response.succeeded = False
             response.error = "缺少 endpoint"
@@ -116,6 +121,7 @@ class HttpSseAdapter(_BaseHttpAdapter):
         tool_calls: list[ToolCall] = []
         trace: list[TraceStep] = []
         step = 0
+        terminal_seen = False
 
         try:
             async with httpx.AsyncClient(
@@ -139,6 +145,11 @@ class HttpSseAdapter(_BaseHttpAdapter):
                             event = json.loads(payload)
                         except json.JSONDecodeError:
                             continue
+                        event_type = get_path(event, mapping.get("event_type_path", "type"))
+                        if event.get("schemaVersion") == "1.0":
+                            terminal_seen = event_type == "run.completed" or terminal_seen
+                        else:
+                            terminal_seen = _matches(event_type, (mapping.get("final") or {}).get("on_event")) or terminal_seen
                         step = _consume(event, mapping, chunks, tool_calls, trace, step, response)
         except httpx.HTTPError as exc:
             response.succeeded = False
@@ -152,6 +163,9 @@ class HttpSseAdapter(_BaseHttpAdapter):
         trace.append(TraceStep(step_index=step, phase="final", decision="完成"))
         response.trace_steps = trace
         response.latency_ms = _ms(started)
+        response.succeeded = terminal_seen and not response.error
+        if not terminal_seen and not response.error:
+            response.error = "SSE stream ended without a successful terminal event"
         return response
 
 
@@ -159,6 +173,24 @@ def _matches(value: Any, on_event: Any) -> bool:
     if isinstance(on_event, list):
         return value in on_event
     return value == on_event
+
+
+def _append_final_text(chunks: list[str], value: Any) -> None:
+    """Merge a terminal body without counting a repeated streamed body twice."""
+    if value is None:
+        return
+    final_text = str(value)
+    if not final_text:
+        return
+    streamed = "".join(chunks)
+    if not streamed:
+        chunks.append(final_text)
+    elif final_text == streamed or final_text in streamed:
+        return
+    elif streamed in final_text:
+        chunks[:] = [final_text]
+    else:
+        chunks.append(final_text)
 
 
 def _consume(event, mapping, chunks, tool_calls, trace, step, response: AgentResponse) -> int:
@@ -187,17 +219,40 @@ def _consume(event, mapping, chunks, tool_calls, trace, step, response: AgentRes
         paths = fmap.get("paths") or ([fmap["path"]] if fmap.get("path") else [])
         val = _first(event, paths)
         if isinstance(val, dict):
-            response.output = val
+            if event.get("schemaVersion") == "1.0":
+                response.output = {
+                    "result": val,
+                    "provenance": {
+                        "schema_version": event.get("schemaVersion"),
+                        "run_id": event.get("runId"),
+                        "attempt_id": event.get("attemptId"),
+                        "project_id": event.get("projectId"),
+                        "session_id": event.get("sessionId"),
+                        "profile": get_path(event, "payload.profile"),
+                        "config_hash": get_path(event, "payload.configHash"),
+                    },
+                }
+            else:
+                response.output = val
             txt = val.get("text") or val.get("content")
             if txt:
-                chunks.append(str(txt))
+                _append_final_text(chunks, txt)
         elif val is not None:
-            chunks.append(str(val))
+            _append_final_text(chunks, val)
         tkmap = mapping.get("tokens") or {}
-        response.prompt_tokens = int(get_path(event, tkmap.get("prompt_path", ""), 0) or 0)
-        response.completion_tokens = int(get_path(event, tkmap.get("completion_path", ""), 0) or 0)
-        response.total_tokens = int(get_path(event, tkmap.get("total_path", ""), 0) or 0) or (
-            response.prompt_tokens + response.completion_tokens)
+        prompt_tokens = int(get_path(event, tkmap.get("prompt_path", ""), 0)
+                            or get_path(event, "payload.usage.prompt_tokens", 0)
+                            or get_path(event, "payload.legacyEvent.usage.prompt_tokens", 0) or 0)
+        completion_tokens = int(get_path(event, tkmap.get("completion_path", ""), 0)
+                                or get_path(event, "payload.usage.completion_tokens", 0)
+                                or get_path(event, "payload.legacyEvent.usage.completion_tokens", 0) or 0)
+        total_tokens = int(get_path(event, tkmap.get("total_path", ""), 0)
+                           or get_path(event, "payload.usage.total_tokens", 0)
+                           or get_path(event, "payload.legacyEvent.usage.total_tokens", 0) or 0)
+        if prompt_tokens or completion_tokens or total_tokens:
+            response.prompt_tokens = prompt_tokens
+            response.completion_tokens = completion_tokens
+            response.total_tokens = total_tokens or (prompt_tokens + completion_tokens)
         return step
 
     emap = mapping.get("error") or {}

@@ -92,3 +92,51 @@ test('records fileChanges for write_file calls', async () => {
   assert.deepEqual(result.filesModified, ['a.ts']);
   assert.deepEqual(result.fileChanges, [{ path: 'a.ts', before: 'before', after: 'after' }]);
 });
+
+test('tool policy denial prevents the gateway side effect', async () => {
+  let writes = 0;
+  const llmClient: LlmClient = {
+    model: 'test', baseUrl: '',
+    createMessage: async (messages: unknown[]) => JSON.stringify(messages).includes('"role":"tool"')
+      ? { choices: [{ message: { content: 'denied' }, finish_reason: 'stop' }] }
+      : { choices: [{ message: { content: null, tool_calls: [{
+        id: 'call-denied', type: 'function', function: { name: 'write_file', arguments: '{"path":"blocked.ts","content":"x"}' },
+      }] }, finish_reason: 'tool_calls' }] },
+    streamMessage: async function* () {},
+  };
+  const executor = createExecutor({
+    readFile: () => ({ content: '' }), writeFile: () => { writes++; return { ok: true }; }, runCommand: () => null,
+    listWorkspace: () => [], searchInWorkspace: () => [], patchFile: () => null, listVersions: () => [],
+    createSnapshot: () => null, restoreSnapshot: () => null,
+  });
+
+  const result = await executor.runReActLoop(llmClient, [], () => {}, {
+    onToolUse: async () => ({ decision: 'deny', reason: 'managed_policy' }),
+  });
+
+  assert.equal(writes, 0);
+  assert.equal(result.filesModified.length, 0);
+});
+
+test('steering inbox is injected before the next model boundary', async () => {
+  let observedMessages: unknown[] = [];
+  const llmClient: LlmClient = {
+    model: 'test', baseUrl: '',
+    createMessage: async (messages: unknown[]) => {
+      observedMessages = messages;
+      return { choices: [{ message: { content: 'done' }, finish_reason: 'stop' }] };
+    },
+    streamMessage: async function* () {},
+  };
+  const executor = createExecutor({
+    readFile: () => null, writeFile: () => null, runCommand: () => null, listWorkspace: () => [],
+    searchInWorkspace: () => [], patchFile: () => null, listVersions: () => [], createSnapshot: () => null,
+    restoreSnapshot: () => null,
+  });
+
+  await executor.runReActLoop(llmClient, [], () => {}, {
+    drainInbox: async () => [{ kind: 'steer', content: 'run tests first' }],
+  });
+
+  assert.match(JSON.stringify(observedMessages), /Runtime steer.*run tests first/);
+});

@@ -52,6 +52,7 @@ const MAX_ITERATIONS = 20;
 
 export type ReActLoopOptions = {
   maxIterations?: number;
+  signal?: AbortSignal;
 };
 
 export type Executor = ReturnType<typeof createExecutor>;
@@ -101,6 +102,14 @@ function toolSummary(result: unknown): string {
 export type ExecutorHooks = {
   onConfirm?: ConfirmHook;
   onCommandConfirm?: CommandConfirmHook;
+  drainInbox?: () => Promise<Array<{ kind: 'steer' | 'followup' | 'context'; content: string }>>;
+  onToolUse?: (request: {
+    tool: string;
+    args: Record<string, unknown>;
+    writeTool: boolean;
+    destructive: boolean;
+    network: boolean;
+  }) => Promise<{ decision: 'allow' | 'deny'; reason?: string }>;
 };
 
 export function createExecutor(toolGateway: ToolGateway, externalMcpRegistry?: ExternalMcpRegistry, skillRegistry?: SkillRegistry) {
@@ -162,6 +171,12 @@ export function createExecutor(toolGateway: ToolGateway, externalMcpRegistry?: E
         typeof hooks === 'object' && hooks && 'onCommandConfirm' in hooks
           ? hooks.onCommandConfirm
           : undefined;
+      const onToolUse = typeof hooks === 'object' && hooks && 'onToolUse' in hooks
+        ? hooks.onToolUse
+        : undefined;
+      const drainInbox = typeof hooks === 'object' && hooks && 'drainInbox' in hooks
+        ? hooks.drainInbox
+        : undefined;
       const workingMessages: ChatMessage[] = [...messages];
       const loopMessages: ChatMessage[] = [];
       const toolsUsed: string[] = [];
@@ -173,6 +188,16 @@ export function createExecutor(toolGateway: ToolGateway, externalMcpRegistry?: E
       const maxIterations = options.maxIterations ?? MAX_ITERATIONS;
 
       for (let i = 0; i < maxIterations; i++) {
+        options.signal?.throwIfAborted();
+        if (drainInbox) {
+          const inboxMessages = await drainInbox();
+          for (const message of inboxMessages) {
+            workingMessages.push({
+              role: 'user',
+              content: `[Runtime ${message.kind}] ${message.content}`,
+            });
+          }
+        }
         const toolDefinitions = await buildToolDefinitions();
         const result = await llmClient.createMessage(workingMessages, {
           tools: toolDefinitions,
@@ -182,6 +207,7 @@ export function createExecutor(toolGateway: ToolGateway, externalMcpRegistry?: E
           choices?: Array<{ message?: unknown; finish_reason?: string }>;
           usage?: Partial<TokenUsage>;
         };
+        options.signal?.throwIfAborted();
 
         if (result?.usage) {
           usage.prompt_tokens += Number(result.usage.prompt_tokens ?? 0);
@@ -215,26 +241,46 @@ export function createExecutor(toolGateway: ToolGateway, externalMcpRegistry?: E
         }
 
         for (const call of toolCalls) {
+          options.signal?.throwIfAborted();
           const toolName = call.function.name;
           toolsUsed.push(toolName);
 
           let toolResult: unknown;
 
           if (toolName === 'ask_user') {
-            if (onConfirm) {
-              let args: { question?: string; options?: string[] } = {};
-              try { args = JSON.parse(call.function.arguments); } catch { /* ignore */ }
+            let args: { question?: string; options?: string[] } | null = null;
+            try { args = JSON.parse(call.function.arguments || '{}'); } catch {
+              toolResult = { error: 'Invalid JSON tool arguments', denied: true };
+            }
+            if (args && onConfirm) {
               onEvent({ type: 'task_status', taskId: '', status: 'waiting_confirm' });
               const answer = await onConfirm(args.question ?? 'Please confirm', args.options);
               toolResult = { answer };
-            } else {
-              toolResult = { answer: 'confirmed' };
+            } else if (args) {
+              toolResult = { error: 'User confirmation is unavailable; the action was not approved', denied: true };
             }
           } else {
             let args: Record<string, unknown> = {};
-            try { args = JSON.parse(call.function.arguments || '{}'); } catch { /* ignore */ }
+            let argsValid = true;
+            try { args = JSON.parse(call.function.arguments || '{}'); } catch {
+              argsValid = false;
+              toolResult = { error: 'Invalid JSON tool arguments' };
+            }
 
-            if (toolName === 'list_skills' && skillRegistry) {
+            if (argsValid && onToolUse) {
+              const writeTool = ['write_file', 'patch_file', 'restore_snapshot', 'create_snapshot'].includes(toolName);
+              const destructive = ['restore_snapshot'].includes(toolName);
+              const network = toolName.startsWith('mcp__');
+              const permission = await onToolUse({ tool: toolName, args, writeTool, destructive, network });
+              if (permission.decision !== 'allow') {
+                argsValid = false;
+                toolResult = { status: 'denied', error: permission.reason ?? `Tool denied by policy: ${toolName}` };
+              }
+            }
+
+            if (!argsValid) {
+              // Fail closed: never execute a tool with arguments the model did not encode as valid JSON.
+            } else if (toolName === 'list_skills' && skillRegistry) {
               toolResult = { skills: skillRegistry.listSkills() };
               onEvent({ type: 'skill', skill: '*', action: 'listed', summary: 'Listed available skills' });
             } else if (toolName === 'read_skill' && skillRegistry) {
@@ -292,9 +338,16 @@ export function createExecutor(toolGateway: ToolGateway, externalMcpRegistry?: E
 
             toolResult = enrichToolResult(toolName, toolResult);
 
-            if (toolName === 'write_file' || toolName === 'patch_file') {
-              if (typeof args.path === 'string') filesModified.push(args.path);
-            } else if (toolName === 'restore_snapshot') {
+            const resultRecord = toolResult && typeof toolResult === 'object'
+              ? toolResult as Record<string, unknown>
+              : null;
+            const failed = Boolean(resultRecord?.error)
+              || resultRecord?.ok === false
+              || ['failed', 'denied', 'blocked'].includes(String(resultRecord?.status ?? ''))
+              || resultRecord?.action === 'patch_failed';
+            if (!failed && (toolName === 'write_file' || toolName === 'patch_file')) {
+              if (typeof args.path === 'string' && !filesModified.includes(args.path)) filesModified.push(args.path);
+            } else if (!failed && toolName === 'restore_snapshot') {
               filesModified.push('[workspace restored from snapshot]');
             }
           }

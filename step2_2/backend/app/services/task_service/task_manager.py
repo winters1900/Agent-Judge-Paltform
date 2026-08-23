@@ -37,10 +37,20 @@ class TaskManager:
     def get_task(self, task_id: int) -> EvaluationTask | None:
         return self.task_repository.get_by_id(task_id)
 
+    def mark_pending(self, task_id: int) -> EvaluationTask | None:
+        """运行调度专用状态变更，不经过用户编辑限制。"""
+        task = self.task_repository.get_by_id(task_id)
+        if task is None:
+            return None
+        task.status = "pending"
+        return self.task_repository.update(task)
+
     def update_task(self, task_id: int, payload: EvaluationTaskUpdate) -> EvaluationTask | None:
         task = self.task_repository.get_by_id(task_id)
         if task is None:
             return None
+        if task.status in {"running", "succeeded", "archived"}:
+            raise ValueError(f"当前状态 {task.status} 的任务不可修改")
 
         for field, value in payload.model_dump(exclude_unset=True).items():
             setattr(task, field, value)
@@ -51,5 +61,7 @@ class TaskManager:
         task = self.task_repository.get_by_id(task_id)
         if task is None:
             return False
+        if task.status not in {"draft", "archived"}:
+            raise ValueError(f"当前状态 {task.status} 的任务不可删除")
         self.task_repository.delete(task)
         return True

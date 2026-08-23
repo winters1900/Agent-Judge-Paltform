@@ -19,6 +19,20 @@ ADAPTER_PRESETS: list[dict[str, Any]] = [
         "hint": "留空 base_url/api_key/model 则用 .env 里的 LLM_* 配置。",
     },
     {
+        "adapter_type": "harness_v2",
+        "label": "Harness V2（native / claude-code / claude-sdk）",
+        "endpoint": "http://localhost:3000/api/v2/harness/runs",
+        "needs_endpoint": True,
+        "config": {
+            "profile": "native",
+            "non_interactive": True,
+            "timeout_seconds": 180,
+            "tools": ["Read", "Grep", "Glob", "Write", "Edit", "Bash"],
+            "workspace": {"isolation": "copy", "retain": True},
+        },
+        "hint": "每个样本创建独立 Run/Attempt/Session，并原生消费 HarnessEventV1；未收到终态会显式失败。",
+    },
+    {
         "adapter_type": "http_sse",
         "label": "我们的网页 Agent (aicoding_ts SSE)",
         "endpoint": "http://localhost:3000/api/agent/chat",
